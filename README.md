@@ -27,10 +27,11 @@ No terminal is needed, except for naming the project (see the note after step 6)
 
 1. **Create your repository.** On [Chancela's page on GitHub](https://github.com/Moljud-Open-Source/Chancela), press **Fork**. A fork of a public repository is public; for a private one, press **Use this template** → **Create a new repository** and make it private. Both can be updated the same way (see [Updating](#updating)).
 
-2. **Put your brand in `sandbox/public/label/`.** This is the only folder you change: updates never overwrite it. You can edit these files on GitHub itself:
+2. **Put your brand in `sandbox/public/label/`.** This is the only folder you change: updates never overwrite it. It comes with Moljud's brand, which is not open source: to redistribute Chancela as your own product, replace all of it (see [License](#license)). You can edit these files on GitHub itself:
    - `label.json`: the name, the tagline, the footer and the default language (`"en"`, `"pt"` or `"es"`). The tagline and the footer accept one text, or one per language: `{ "pt": "…", "en": "…", "es": "…" }`.
-   - `theme.css`: the colors.
+   - `theme.css`: the colors and the fonts.
    - `logo.svg` and `favicon.svg`.
+   - `fonts/`: the fonts `theme.css` uses. Keep them or delete them along with their `@font-face` lines.
 
 3. **Create the Google sign-in.** In the [Google Cloud console](https://console.cloud.google.com/apis/credentials): **Create credentials** → **OAuth client ID** → type **Web application**. In **Authorized redirect URIs** add `https://<your address>/auth/google/callback`. You only know the address after step 4, so come back and fix it then: it has to match exactly. Download the client's JSON right away; Google may not show the client secret again.
 
@@ -126,4 +127,6 @@ Set one more setting, the same way as the four above: `CHANCELA_PUBLIC_ORIGIN`, 
 
 ## License
 
-[MIT](LICENSE).
+The code is open source, under the [MIT license](LICENSE).
+
+The brand in `sandbox/public/label/` (name, tagline, footer, colors, logo and icon) belongs to Moljud and is not under the MIT license: see [LICENSE-BRAND.md](LICENSE-BRAND.md). To redistribute Chancela as your own product, proprietary or white-label, replace everything in that folder with your own brand. The fonts in `sandbox/public/label/fonts/` are under the SIL Open Font License, whose text is next to them.

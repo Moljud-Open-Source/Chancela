@@ -6,7 +6,7 @@ This project is built with Redoma. Its rules for agents are in `redoma/AGENTS.md
 
 An organization forks Chancela (or creates a repository from it), puts its brand in `sandbox/public/label/` and publishes it. `npm run update` then brings each new Chancela version to that copy.
 
-- `sandbox/public/label/` (`label.json`, `theme.css`, `logo.svg`, `favicon.svg`) is the organization's. `npm run update` never overwrites or deletes anything there; it only adds files that are missing. Changing the brand is done there, never in code.
+- `sandbox/public/label/` (`label.json`, `theme.css`, `logo.svg`, `favicon.svg`, `fonts/`) is the organization's. In Chancela's own repository it holds Moljud's brand, which is not under the MIT license (`LICENSE-BRAND.md`): never copy it into code, docs or anything outside that folder. `npm run update` never overwrites or deletes anything there; it only adds files that are missing. Changing the brand is done there, never in code.
 - Everything else belongs to Chancela, and `npm run update` overwrites it: `sandbox/`, `deps/`, `redoma/`, `chancela/`, `docs/` and the root files such as this one. In a fork, changes outside the label folder are lost on the next update unless the path is listed in `package.json` → `chancela.keep`. Say so when a user of a fork asks for such a change.
 - `chancela/` holds Chancela's own commands: `npm run update` (`chancela/update.ts`) and `npm run update-redoma` (`chancela/update-redoma.ts`). They run under Node, not in the sandbox. Check their types with `npx tsc -p chancela/tsconfig.json`.
 

@@ -1,5 +1,6 @@
 import type { Tests } from "../deps/testing.ts";
 import { pickLanguage, TEXTS } from "./i18n.ts";
+import { DEFAULT_LANGUAGE } from "./label.ts";
 import { SECRETS } from "./testkit.ts";
 
 export default function ({ test, assert }: Tests) {
@@ -37,8 +38,9 @@ export default function ({ test, assert }: Tests) {
     assert(inPortuguese.includes("Entrar com o Google") && inPortuguese.includes('<html lang="pt">'));
     const inSpanish = await (await app.fetch("/login", { headers: { "Accept-Language": "es" } })).text();
     assert(inSpanish.includes("Iniciar sesión con Google"));
-    const inEnglish = await (await app.fetch("/login", { headers: { "Accept-Language": "ja" } })).text();
-    assert(inEnglish.includes("Sign in with Google"), "the default of the installation is English");
+    // The default comes from the brand (label.json), so this holds for any brand.
+    const inDefault = await (await app.fetch("/login", { headers: { "Accept-Language": "ja" } })).text();
+    assert(inDefault.includes(TEXTS[DEFAULT_LANGUAGE]["login.google"]) && inDefault.includes(`<html lang="${DEFAULT_LANGUAGE}">`), "a language we do not have falls to the default of the installation");
 
     const chosen = await app.fetch("/lang/es?back=/login");
     assert.equal(chosen.status, 302);

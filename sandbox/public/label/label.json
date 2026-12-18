@@ -1,16 +1,16 @@
 {
   "name": "Chancela",
   "tagline": {
-    "en": "The user directory of your organization.",
-    "pt": "O cadastro de usuários da sua organização.",
-    "es": "El directorio de usuarios de tu organización."
+    "pt": "A central de autorização da Moljud.",
+    "en": "Moljud's authorization hub.",
+    "es": "La central de autorización de Moljud."
   },
   "footer": {
-    "en": "Powered by Chancela",
-    "pt": "Feito com Chancela",
-    "es": "Hecho con Chancela"
+    "pt": "MOLJUD · Câmara privada de resolução de conflitos",
+    "en": "MOLJUD · Private dispute resolution chamber",
+    "es": "MOLJUD · Cámara privada de resolución de conflictos"
   },
   "logo": "/label/logo.svg",
   "favicon": "/label/favicon.svg",
-  "defaultLanguage": "en"
+  "defaultLanguage": "pt"
 }
