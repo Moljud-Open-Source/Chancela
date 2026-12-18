@@ -6,7 +6,7 @@ Chancela solves that with **one directory**. People are identified by e-mail and
 
 Chancela can also **sign people in to those systems**: someone who signed in here is signed in to them too, whether they run on the same domain or on another one. A system that prefers its own sign-in keeps it and only asks "what are the props of this e-mail?".
 
-Chancela is a white-label template: your organization creates its own repository from it, puts its brand on it and publishes it. It runs on Cloudflare Workers (the free plan is enough) or on a Linux server, and the panel is in English, Portuguese and Spanish.
+Chancela is white-label: your organization forks it, puts its brand on it and publishes it, and `npm run update` brings each new version of Chancela while keeping your brand. It runs on Cloudflare Workers (the free plan is enough) or on a Linux server, and the panel is in English, Portuguese and Spanish.
 
 ## Documentation
 
@@ -17,6 +17,7 @@ Chancela is a white-label template: your organization creates its own repository
 | Sign people in to an app, on the same domain as Chancela or on another one | [docs/signin.md](docs/signin.md) |
 | Call the API from an app | [docs/api.md](docs/api.md) |
 | Know what is protected and what is your responsibility | [SECURITY.md](SECURITY.md) |
+| Get the newest version of Chancela | [Updating](#updating), below |
 
 [docs/plan.md](docs/plan.md) is the original design, in Portuguese. [redoma/README.md](redoma/README.md) is the manual of the template Chancela is built on.
 
@@ -24,9 +25,9 @@ Chancela is a white-label template: your organization creates its own repository
 
 No terminal is needed, except for naming the project (see the note after step 6).
 
-1. **Create your repository.** On GitHub, press **Use this template** → **Create a new repository**. Make it private.
+1. **Create your repository.** On [Chancela's page on GitHub](https://github.com/Moljud-Open-Source/Chancela), press **Fork**. A fork of a public repository is public; for a private one, press **Use this template** → **Create a new repository** and make it private. Both can be updated the same way (see [Updating](#updating)).
 
-2. **Put your brand in `sandbox/public/label/`.** You can edit these files on GitHub itself:
+2. **Put your brand in `sandbox/public/label/`.** This is the only folder you change: updates never overwrite it. You can edit these files on GitHub itself:
    - `label.json`: the name, the tagline, the footer and the default language (`"en"`, `"pt"` or `"es"`). The tagline and the footer accept one text, or one per language: `{ "pt": "…", "en": "…", "es": "…" }`.
    - `theme.css`: the colors.
    - `logo.svg` and `favicon.svg`.
@@ -50,7 +51,7 @@ No terminal is needed, except for naming the project (see the note after step 6)
 
 From then on, every push to the main branch publishes the new version. The settings stay.
 
-> **Name the project before the first publication.** A fresh copy of the template is still named `redoma`. On a computer, run `npm install` and `npm run rename chancela` (or your own name) once, and commit the result. Renaming a published app later creates a new, empty one.
+> **Name the project before the first publication.** A fresh copy of Chancela is still named `redoma`. On a computer, run `npm install` and `npm run rename chancela` (or your own name) once, and commit the result. Renaming a published app later creates a new, empty one.
 
 ### The root administrator
 
@@ -76,7 +77,46 @@ npm run test
 npm run dev
 ```
 
-`npm run dev` needs the four settings on your machine too. Run `npm run secret set NAME` for each one; the value is typed at a hidden prompt and stored in `.dev.vars`, which Git ignores. Add `http://localhost:3000/auth/google/callback` to the redirect URIs of your Google client. Publishing from a terminal, running as a Linux service and updating the template are in [redoma/README.md](redoma/README.md).
+`npm run dev` needs the four settings on your machine too. Run `npm run secret set NAME` for each one; the value is typed at a hidden prompt and stored in `.dev.vars`, which Git ignores. Add `http://localhost:3000/auth/google/callback` to the redirect URIs of your Google client. Publishing from a terminal and running as a Linux service are in [redoma/README.md](redoma/README.md).
+
+## Updating
+
+New versions of Chancela are published in [its repository](https://github.com/Moljud-Open-Source/Chancela). On a computer, in your repository's folder, with everything committed:
+
+```bash
+npm run update
+```
+
+It downloads the newest Chancela, lists what will change, asks you to confirm, applies it and checks that the app still passes. Then commit and push; if you publish through Git, the push publishes the new version:
+
+```bash
+git add -A && git commit -m "Update Chancela" && git push
+```
+
+What it keeps and what it replaces:
+
+- **Kept:** your brand in `sandbox/public/label/` (when a new version adds a file there, it is only added if you do not have it), the project's name and settings in `package.json`, `wrangler.jsonc`, and your settings in Cloudflare.
+- **Replaced:** everything else that comes from Chancela: `sandbox/`, `deps/`, `redoma/` (the engine), `chancela/`, `docs/` and the root files such as this README. A change you made there is overwritten. To protect a file or folder anyway, list it in `package.json`: `"chancela": { "keep": ["README.md"] }`.
+- **Where from:** Chancela's main branch. To follow another repository, branch, tag or commit, set it in `package.json`: `"chancela": { "updateFrom": "https://github.com/Moljud-Open-Source/Chancela.git#COMMIT" }`.
+- **Undo, before committing:** `git checkout HEAD -- . && git clean -fdq -- sandbox deps redoma chancela docs && npm install`.
+
+Each Chancela version brings the version of [Redoma](https://github.com/Moljud-Open-Source/Redoma), the engine Chancela runs on, that it was tested with. To move only the engine to the newest Redoma, without waiting for Chancela, there is a separate command; it is mainly for whoever maintains Chancela:
+
+```bash
+npm run update-redoma
+```
+
+**A copy made before this way of updating** (it has the folders `engine/` and `scripts/`) is moved once, by hand. With everything committed, in its folder:
+
+```bash
+git clone --depth 1 https://github.com/Moljud-Open-Source/Chancela.git ../chancela-new
+```
+
+```bash
+node ../chancela-new/chancela/cli.js update && rm -rf ../chancela-new
+```
+
+From then on, `npm run update` is enough.
 
 ## Behind another domain
 
