@@ -58,7 +58,8 @@ if (dirty.length > 0) {
   process.stderr.write("✗ Not updating: these files have changes that are not committed, and the update could overwrite them:\n");
   for (const line of dirty.slice(0, 20)) process.stderr.write(`  ${line.slice(3)}\n`);
   if (dirty.length > 20) process.stderr.write(`  ...and ${dirty.length - 20} more\n`);
-  fail("Commit them (or discard them), then run `npm run update` again.");
+  process.stderr.write("→ Commit them (or discard them), then run `npm run update` again.\n");
+  process.exit(1);
 }
 requireTerminal("Updating Chancela", "it replaces most of the project, so a person has to confirm it.");
 
@@ -95,9 +96,11 @@ const merged = mergePackage(mine, theirs);
 const mergedText = `${JSON.stringify(merged, null, 2)}\n`;
 if (!kept("package.json") && local("package.json")?.toString("utf8") !== mergedText) writes.set("package.json", mergedText);
 if (!kept("package-lock.json") && incoming.has("package-lock.json")) {
-  const lock = JSON.parse(readFileSync(join(folder, "package-lock.json"), "utf8")) as { name?: string; packages?: Record<string, { name?: string }> };
-  lock.name = mine.name;
-  if (lock.packages?.[""]) lock.packages[""].name = mine.name;
+  const lock = JSON.parse(readFileSync(join(folder, "package-lock.json"), "utf8")) as { name?: string; version?: string; packages?: Record<string, { name?: string; version?: string }> };
+  // npm writes the root package's name and version in the lock: this project's name, the new version.
+  lock.name = merged.name;
+  lock.version = merged.version;
+  if (lock.packages?.[""]) Object.assign(lock.packages[""], { name: merged.name, version: merged.version });
   const lockText = `${JSON.stringify(lock, null, 2)}\n`;
   if (local("package-lock.json")?.toString("utf8") !== lockText) writes.set("package-lock.json", lockText);
 }
