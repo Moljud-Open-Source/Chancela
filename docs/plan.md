@@ -1,5 +1,7 @@
 # Chancela — plano
 
+> **Nota (dezembro de 2025):** o esquema global e as permissões por prop descritos nas seções 3.4 e 3.5 foram substituídos. Hoje cada app define o **próprio esquema** pela API (`PUT /api/v1/schema`) e só enxerga as próprias props; todo app vê se a pessoa é administradora (`admin`) ou root (`root`) do Chancela; escrever props é um poder do app ("write"), desligado por padrão. A documentação atual está em `docs/api.md` e `docs/panel.md`.
+>
 > Este arquivo é o plano do projeto, não a implementação. Foi escrito a partir de uma entrevista com o autor. As seções "Decisões" vêm do autor; "Escolhas do plano" são propostas minhas que ele ainda pode mudar; "Riscos" são os pontos em que algo pode dar errado.
 
 ## 1. O que é

@@ -1,7 +1,7 @@
 import type { Tests } from "../deps/testing.ts";
 import { parseDefinition, type KeyDef, type Schema } from "./schema.ts";
 import { fromJsonSchema, toJsonSchema } from "./schema-json.ts";
-import { basicSchema, panel, rootSession, scenario } from "./testkit.ts";
+import { api, BASIC_SCHEMA, makeApp, panel, rootSession, scenario } from "./testkit.ts";
 
 export default function (tests: Tests) {
   const { test, assert } = tests;
@@ -53,51 +53,34 @@ export default function (tests: Tests) {
     assert.equal(fromJsonSchema(doc({ role: { type: "string", maxLength: 4000 } })), [key({ key: "role", type: "string" })], "the general limit reads as no limit of its own");
   });
 
-  scenario(tests, "an administrator exports the schema as a file and imports it back, all or nothing", async (app, google) => {
+  scenario(tests, "what an app defines is what the file says, both ways", async (app, google) => {
     const root = await rootSession(app, google);
-    await basicSchema(app, root);
-    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { "billing.plan": "gold" } });
+    const portal = await makeApp(app, root, "portal", BASIC_SCHEMA);
+    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { [portal.id]: { plan: "gold" } } });
 
-    const response = await app.fetch("/api/admin/schema/export", { headers: { Cookie: root } });
-    assert.equal([response.status, response.headers.get("Content-Type"), response.headers.get("Content-Disposition")],
-      [200, "application/schema+json; charset=utf-8", 'attachment; filename="chancela-schema.json"']);
+    const response = await app.fetch(`/api/admin/apps/${portal.id}/schema`, { headers: { Cookie: root } });
+    assert.equal([response.status, response.headers.get("Content-Type")], [200, "application/schema+json; charset=utf-8"]);
     const file: any = await response.json();
-    assert.equal(Object.keys(file.properties), ["role", "backoffice.usertype", "billing.plan"]);
-    assert.equal((await app.fetch("/api/admin/schema/export")).status, 401, "only an administrator exports");
+    assert.equal([file.$schema, file.title, Object.keys(file.properties), file.required, file.additionalProperties], ["https://json-schema.org/draft/2020-12/schema", "portal props", ["role", "usertype", "plan"], ["role"], false]);
+    assert.equal(file.properties.role["x-chancela-selfVisible"], true);
+    assert.equal((await app.fetch(`/api/admin/apps/${portal.id}/schema`)).status, 401, "only an administrator exports");
+    assert.equal((await api(app, portal.credential, "GET", "/schema")).body, file, "the app reads the same document");
 
-    const same = await panel(app, root, "POST", "/api/admin/schema/import", file);
-    assert.equal(same.body, { ok: true, created: [], updated: [], unchanged: ["role", "backoffice.usertype", "billing.plan"], absent: [], filled: 0 });
+    const same = await api(app, portal.credential, "PUT", "/schema", file);
+    assert.equal(same.body, { ok: true, keys: 3, created: [], updated: [], unchanged: ["role", "usertype", "plan"], removed: [], dropped: 0 }, "sending it back changes nothing");
 
-    // The file now: a new required key, billing.plan narrowed, backoffice.usertype left out.
-    delete file.properties["backoffice.usertype"];
-    file.properties["team"] = { type: "string", default: "none" };
+    file.properties.plan.enum = ["free", "pro"];
+    file.properties.team = { type: "string", default: "none" };
     file.required.push("team");
-    file.properties["billing.plan"].enum = ["free", "pro"];
-    const schemaNow = async () => (await panel(app, root, "GET", "/api/admin/schema")).body.keys;
-    const before = await schemaNow();
+    const changed = await api(app, portal.credential, "PUT", "/schema", file);
+    assert.equal(changed.body, { ok: true, keys: 4, created: ["team"], updated: ["plan"], unchanged: ["role", "usertype"], removed: [], dropped: 1 }, "gold no longer fits: it was dropped");
+    assert.equal((await api(app, portal.credential, "GET", "/users/ana@example.org")).body.props, { role: "user", team: "none" });
 
-    const refused = await panel(app, root, "POST", "/api/admin/schema/import", file);
-    assert.equal([refused.status, refused.body], [409, { error: "users_would_be_invalid", key: "billing.plan", count: 1, emails: ["ana@example.org"] }]);
-    assert.equal(await schemaNow(), before, "nothing was written, not even the new key");
-
-    file.properties["billing.plan"].enum = ["free", "gold", "pro"];
-    const preview = await panel(app, root, "POST", "/api/admin/schema/import?dryRun=1", file);
-    assert.equal(preview.body, { ok: true, created: ["team"], updated: ["billing.plan"], unchanged: ["role"], absent: ["backoffice.usertype"], filled: 2 }); // the root and Ana
-    assert.equal(await schemaNow(), before, "a dry run writes nothing");
-
-    assert.equal((await panel(app, root, "POST", "/api/admin/schema/import", file)).body, preview.body);
-    const keys = await schemaNow();
-    assert.equal(keys.map((def: KeyDef) => def.key), ["role", "backoffice.usertype", "billing.plan", "team"], "a key left out of the file is kept");
-    assert.equal(keys[2].allowed, ["free", "gold", "pro"]);
-    assert.equal((await panel(app, root, "GET", "/api/admin/users/ana@example.org")).body.props, { role: "user", "billing.plan": "gold", team: "none" }, "the new required key got its default");
-
-    const audit = (await panel(app, root, "GET", "/api/admin/audit?action=schema.")).body.entries.slice(0, 2);
-    assert.equal(audit.map((entry: any) => [entry.action, entry.target, entry.detail.imported]), [["schema.key_created", "team", true], ["schema.key_updated", "billing.plan", true]]);
-
-    file.properties["vip"] = { type: "boolean" };
+    file.properties.vip = { type: "boolean" };
     file.required.push("vip");
-    assert.equal((await panel(app, root, "POST", "/api/admin/schema/import", file)).body, { error: "required_needs_default", key: "vip", count: 2 });
-    assert.equal((await panel(app, root, "POST", "/api/admin/schema/import", { properties: { x: { type: "string", pattern: "a" } } })).body,
-      { error: "unsupported_keyword", key: "x", keyword: "pattern" });
+    const refused = (await api(app, portal.credential, "PUT", "/schema", file)).body.error;
+    assert.equal([refused.code, refused.reason, refused.key], ["invalid_schema", "required_needs_default", "vip"]);
+    const unsupported = (await api(app, portal.credential, "PUT", "/schema", { properties: { x: { type: "string", pattern: "a" } } })).body.error;
+    assert.equal([unsupported.code, unsupported.reason, unsupported.key, unsupported.keyword], ["invalid_schema", "unsupported_keyword", "x", "pattern"]);
   });
 }

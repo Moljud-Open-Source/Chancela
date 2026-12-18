@@ -4,7 +4,8 @@ import type { AppRow } from "./apps.ts";
 import { finishGoogle } from "./google.ts";
 import { endSession } from "./sessions.ts";
 import { allowedReturn, checkSession, parseOrigin, returnPath } from "./sso.ts";
-import { api, appLogin, basicSchema, CLIENT_ID, makeApp, memoryDb, ownOrigin, panel, ROOT, rootSession, scenario, signIn } from "./testkit.ts";
+import { parseDefinition, type KeyDef, type Schema } from "./schema.ts";
+import { api, appLogin, BASIC_SCHEMA, CLIENT_ID, makeApp, memoryDb, ownOrigin, panel, ROOT, rootSession, scenario, signIn } from "./testkit.ts";
 
 const PORTAL = "https://portal.example.com";
 const check = (app: Parameters<typeof api>[0], credential: string, body: unknown) => api(app, credential, "POST", "/sessions/resolve", body);
@@ -46,9 +47,8 @@ export default function (tests: Tests) {
 
   scenario(tests, "an app on another domain: one call says who the person is, or where to send them", async (app, google) => {
     const root = await rootSession(app, google);
-    await basicSchema(app, root);
-    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { "billing.plan": "gold" } });
-    const portal = await makeApp(app, root, "portal", { role: { read: true } }, {}, [PORTAL]);
+    const portal = await makeApp(app, root, "portal", BASIC_SCHEMA, {}, [PORTAL]);
+    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { [portal.id]: { plan: "gold" } } });
     const origin = await ownOrigin(app);
 
     // 1. The app knows nobody yet: Chancela answers where to send the person.
@@ -75,7 +75,8 @@ export default function (tests: Tests) {
 
     // 4. The same call trades the code for a token and says who it is.
     const first = await check(app, portal.credential, { token: sent.code, return_url: sent.location });
-    assert.equal([first.status, first.body.valid, first.body.email, first.body.props], [200, true, "ana@example.org", { role: "user" }], "only the props this app may read");
+    assert.equal([first.status, first.body.valid, first.body.email, first.body.props], [200, true, "ana@example.org", { role: "user", plan: "gold" }], "this app's props");
+    assert.equal([first.body.admin, first.body.root], [false, false], "and whether she runs Chancela");
     assert(typeof first.body.token === "string" && first.body.token !== sent.code && typeof first.body.expires_at === "number");
     assert.equal(first.body.next, `${PORTAL}/inbox?tab=2`, "back to the same address, without the code");
     const maxAge = Number(/Max-Age=(\d+)/.exec(first.body.set_cookie)?.[1]);
@@ -85,7 +86,7 @@ export default function (tests: Tests) {
 
     // 5. From then on the app sends its token.
     const again = await check(app, portal.credential, { token: first.body.token, return_url: `${PORTAL}/inbox` });
-    assert.equal(again.body, { valid: true, next: null, email: "ana@example.org", expires_at: first.body.expires_at, props: { role: "user" } });
+    assert.equal(again.body, { valid: true, next: null, email: "ana@example.org", expires_at: first.body.expires_at, admin: false, root: false, props: { role: "user", plan: "gold" } });
     assert.equal((await api(app, portal.credential, "POST", "/sessions/check", { token: first.body.token })).body, again.body, "the first name of the route still works");
 
     // The token opens nothing in Chancela itself.
@@ -102,8 +103,8 @@ export default function (tests: Tests) {
 
   scenario(tests, "a code or token belongs to one app, and a wrong one is an ordinary answer", async (app, google) => {
     const root = await rootSession(app, google);
-    const portal = await makeApp(app, root, "portal", {}, {}, [PORTAL]);
-    const other = await makeApp(app, root, "other", {}, {}, ["https://other.example.com"]);
+    const portal = await makeApp(app, root, "portal", null, {}, [PORTAL]);
+    const other = await makeApp(app, root, "other", null, {}, ["https://other.example.com"]);
 
     const sent = await appLogin(app, root, portal.id, `${PORTAL}/`);
     assert.equal((await check(app, other.credential, { token: sent.code })).body.valid, false, "another app cannot use the code");
@@ -124,14 +125,14 @@ export default function (tests: Tests) {
     }
 
     // On the developer's machine the cookie cannot be `Secure`, or the browser would drop it.
-    const local = await makeApp(app, root, "local", {}, {}, ["http://localhost:3000"]);
+    const local = await makeApp(app, root, "local", null, {}, ["http://localhost:3000"]);
     const atHome = await check(app, local.credential, { token: (await appLogin(app, root, local.id, "http://localhost:3000/x")).code, return_url: "http://localhost:3000/x" });
     assert.equal([atHome.body.next, atHome.body.set_cookie.includes("Secure"), atHome.body.set_cookie.includes("HttpOnly")], ["http://localhost:3000/x", false, true]);
   });
 
   scenario(tests, "the app sign-in never sends anyone to an address that is not registered", async (app, google) => {
     const root = await rootSession(app, google);
-    const portal = await makeApp(app, root, "portal", {}, {}, [PORTAL]);
+    const portal = await makeApp(app, root, "portal", null, {}, [PORTAL]);
     for (const [appId, back, text] of [
       ["app_missing", `${PORTAL}/`, "not registered"], [portal.id, "https://evil.example/", "not registered for it"],
       [portal.id, `${PORTAL}.evil.example/`, "not registered for it"],
@@ -159,7 +160,7 @@ export default function (tests: Tests) {
 
   scenario(tests, "signing out, deactivating or deleting the user ends what the apps were given, at once", async (app, google) => {
     const root = await rootSession(app, google);
-    const portal = await makeApp(app, root, "portal", {}, {}, [PORTAL]);
+    const portal = await makeApp(app, root, "portal", null, {}, [PORTAL]);
     for (const email of ["ana@example.org", "bia@example.org", "caio@example.org"]) await panel(app, root, "POST", "/api/admin/users", { email });
     const tokenOf = async (email: string) => {
       const { cookie } = await signIn(app, google, email);
@@ -224,13 +225,13 @@ export default function (tests: Tests) {
     assert(sent.code);
     assert.equal((await panel(app, root, "DELETE", path)).status, 200);
     assert.equal((await appLogin(app, root, portal.id, `${PORTAL}/`)).status, 400, "the app is gone, and its sites with it");
-    const again = await makeApp(app, root, "portal", {}, {}, []);
+    const again = await makeApp(app, root, "portal", null, {}, []);
     assert.equal((await check(app, again.credential, { token: sent.code })).body.valid, false);
   });
 
   scenario(tests, "one person can be sent to the apps only so many times in ten minutes", async (app, google) => {
     const root = await rootSession(app, google);
-    const portal = await makeApp(app, root, "portal", {}, {}, [PORTAL]);
+    const portal = await makeApp(app, root, "portal", null, {}, [PORTAL]);
     for (let index = 0; index < 30; index++) assert.equal((await appLogin(app, root, portal.id, `${PORTAL}/`)).status, 302);
     const over = await appLogin(app, root, portal.id, `${PORTAL}/`);
     assert.equal([over.status, over.location], [429, null]);
@@ -248,8 +249,8 @@ export default function (tests: Tests) {
       ["INSERT INTO app_origins (app_id, origin) VALUES ('app_site', 'https://site.example.org')"],
       ["INSERT INTO app_origins (app_id, origin) VALUES ('app_far', 'https://portal.example.com')"],
       ["INSERT INTO users (email, created_at, updated_at) VALUES ('ana@example.org', ?, ?)", now, now],
-      ["INSERT INTO user_props (email, key, value) VALUES ('ana@example.org', 'role', '\"user\"')"],
-      ["INSERT INTO user_props (email, key, value) VALUES ('ana@example.org', 'billing.plan', '\"gold\"')"],
+      ["INSERT INTO app_user_props (app_id, email, key, value) VALUES ('app_site', 'ana@example.org', 'role', '\"user\"')"],
+      ["INSERT INTO app_user_props (app_id, email, key, value) VALUES ('app_far', 'ana@example.org', 'plan', '\"gold\"')"],
     ]);
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
     const claims = { iss: "https://accounts.google.com", aud: CLIENT_ID, exp: Math.floor(now / 1000) + 300, nonce: "nonce", sub: "sub-ana", email: "ana@example.org", email_verified: true };
@@ -267,7 +268,7 @@ export default function (tests: Tests) {
     assert.equal((await db.query("SELECT 1 FROM session_tokens")).length, 0, "no token for the apps exists before one asks");
 
     const appRow = (id: string) => ({ id, name: id }) as AppRow;
-    const readsRole = new Map([["role", { read: true, write: false }]]);
+    const readsRole: Schema = new Map([["role", parseDefinition("role", { type: "string" }) as KeyDef]]);
     const sessionToken = session.split(";")[0].split("=")[1];
     const [{ token_hash: sessionHash }] = await db.query<{ token_hash: string }>("SELECT token_hash FROM sessions");
     const { sha256Hex } = await import("./security.ts");
@@ -287,7 +288,7 @@ export default function (tests: Tests) {
     assert.equal(await checkSession(db, "late".repeat(11), appRow("app_site"), readsRole, ROOT), null, "an expired code");
     assert.equal(await checkSession(db, "good".repeat(11), appRow("app_far"), new Map(), ROOT), null, "another app cannot trade it");
     const traded = await checkSession(db, "good".repeat(11), appRow("app_site"), readsRole, ROOT);
-    assert.equal([traded?.email, traded?.props], ["ana@example.org", { role: "user" }], "who it is, with the props the app may read");
+    assert.equal([traded?.email, traded?.props], ["ana@example.org", { role: "user" }], "who it is, with this app's props only");
     const issued = traded?.token ?? "";
     assert(issued !== "" && issued !== sessionToken, "a token of its own, not the panel's");
     assert.equal(await checkSession(db, "good".repeat(11), appRow("app_site"), readsRole, ROOT), null, "the code is spent");

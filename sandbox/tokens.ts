@@ -1,11 +1,12 @@
 import type { Database } from "../deps/databases.ts";
 import type { Handler } from "../deps/server.ts";
-import type { AppRow, Permissions } from "./apps.ts";
+import type { AppRow } from "./apps.ts";
 import { auditStatement } from "./audit.ts";
 import type { Statement } from "./db.ts";
 import { clientAddress, isOwnRequest, randomToken, readObject, sha256Hex } from "./security.ts";
 import { viewerOf } from "./sessions.ts";
-import { propsFromRows, rootState } from "./users.ts";
+import { propsOf, type Schema } from "./schema.ts";
+import { propsFromRows, rootState, standing } from "./users.ts";
 
 // Personal API tokens. A person creates one here, in their own profile, for
 // one app: it lets a script or an agent use that app as them, without a
@@ -27,32 +28,31 @@ type Route = (method: "GET" | "POST" | "DELETE", path: string, handler: Handler)
 
 const fail = (status: number, error: string) => Response.json({ error }, { status });
 
-type Holder = { id: string; email: string; expires_at: number; last_used_at: number | null; active: number; authorized_by_environment: number };
+type Holder = { id: string; email: string; expires_at: number; last_used_at: number | null; active: number; is_admin: number; authorized_by_environment: number };
 
 /**
- * Who holds `token`, as this app may see them; or null when it opens nothing:
- * unknown, expired, made for another app, the app no longer accepts tokens, or
- * the person is deactivated. The user is looked up again every time.
+ * Who holds `token`, as this app sees them (whether they administer Chancela,
+ * and the app's own props); or null when it opens nothing: unknown, expired,
+ * made for another app, the app no longer accepts tokens, or the person is
+ * deactivated. The user is looked up again every time.
  */
 export async function checkApiToken(
-  db: Database, token: string, app: AppRow, permissions: Permissions, rootEmail: string | null,
-): Promise<{ email: string; expires_at: number; props: Record<string, unknown> } | null> {
+  db: Database, token: string, app: AppRow, schema: Schema, rootEmail: string | null,
+): Promise<{ email: string; expires_at: number; admin: boolean; root: boolean; props: Record<string, unknown> } | null> {
   if (app.allow_tokens !== 1) return null;
   const hash = await sha256Hex(token);
   const now = Date.now();
   const [holders, props] = await db.batch([
-    [`SELECT t.id, t.email, t.expires_at, t.last_used_at, u.active, u.authorized_by_environment
+    [`SELECT t.id, t.email, t.expires_at, t.last_used_at, u.active, u.is_admin, u.authorized_by_environment
       FROM api_tokens t JOIN users u ON u.email = t.email WHERE t.token_hash = ? AND t.app_id = ? AND t.expires_at > ?`, hash, app.id, now],
-    ["SELECT p.key, p.value FROM api_tokens t JOIN user_props p ON p.email = t.email WHERE t.token_hash = ? AND t.app_id = ?", hash, app.id],
+    ["SELECT p.key, p.value FROM api_tokens t JOIN app_user_props p ON p.email = t.email AND p.app_id = t.app_id WHERE t.token_hash = ? AND t.app_id = ?", hash, app.id],
   ]);
   const holder = holders[0] as Holder | undefined;
   if (!holder) return null;
   const root = rootState(holder, rootEmail);
   if (root === "stale" || (root !== "current" && holder.active !== 1)) return null;
   if ((holder.last_used_at ?? 0) < now - USED_EVERY) await db.query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", now, holder.id);
-  const visible: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(propsFromRows(props))) if (permissions.get(key)?.read) visible[key] = value;
-  return { email: holder.email, expires_at: holder.expires_at, props: visible };
+  return { email: holder.email, expires_at: holder.expires_at, ...standing(holder, rootEmail), props: propsOf(schema, propsFromRows(props)) };
 }
 
 export const expiredTokensStatement = (now: number): Statement => ["DELETE FROM api_tokens WHERE expires_at < ?", now];

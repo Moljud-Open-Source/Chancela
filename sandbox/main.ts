@@ -15,13 +15,14 @@ import { clearSessionCookie, endSession, expiredSessionsStatement, viewerOf } fr
 import { clearReturnCookie, ssoCleanupStatements, startAppLogin } from "./sso.ts";
 import { cleanupStatement } from "./throttle.ts";
 import { expiredTokensStatement, registerTokens } from "./tokens.ts";
-import { loadUser } from "./users.ts";
+import { loadAppProps } from "./users.ts";
 
 // Chancela: the user directory of an organization. People are identified by
-// e-mail and each has props (a JSON whose format the administration defines).
-// The organization's other systems read and, when allowed, change those props
-// through the API, each with its own credential and permissions per key, and
-// can accept the sign-in people made here instead of having one of their own.
+// e-mail; the root and the administrators run the directory. The
+// organization's other systems (the apps) each have a credential, learn from
+// the API whether a person administers Chancela, keep props of their own
+// about each person (under a schema each app defines for itself), and can
+// accept the sign-in people made here instead of having one of their own.
 //
 // This file only wires the routes; each subject has its own module.
 
@@ -55,9 +56,9 @@ export default function main({ server, databases, secrets, http, cron }: Deps) {
   route("GET", "/me", async (request) => {
     const viewer = await viewerOf(db(), request, rootEmail());
     if (!viewer) return redirect("/login");
-    const { props, schema } = await loadUser(db(), viewer.email);
+    const apps = await loadAppProps(db(), viewer.email);
     const [offered] = await db().query<{ offered: number }>("SELECT COUNT(*) AS offered FROM apps WHERE allow_tokens = 1");
-    return profilePage(frame(request), viewer, [...schema.values()], props, offered.offered > 0);
+    return profilePage(frame(request), viewer, apps, offered.offered > 0);
   });
 
   // The person's own photo, copied from their Google account at sign-in.

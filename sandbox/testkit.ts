@@ -113,25 +113,35 @@ export async function rootSession(app: App, google: Google): Promise<string> {
   return cookie;
 }
 
-/** Creates an app with these permissions and powers; returns its id and credential. */
-export async function makeApp(app: App, cookie: string, name: string, permissions: Record<string, { read?: boolean; write?: boolean }> = {}, powers: Record<string, boolean> = {}, origins: string[] = []) {
-  const created = await panel(app, cookie, "POST", "/api/admin/apps", { name });
-  if (created.status !== 201) throw new Error(`could not create the app: ${JSON.stringify(created.body)}`);
-  const changed = await panel(app, cookie, "PATCH", `/api/admin/apps/${created.body.id}`, { permissions, powers, origins });
-  if (changed.status !== 200) throw new Error(`could not set the permissions: ${JSON.stringify(changed.body)}`);
-  return created.body as { id: string; credential: string };
+/**
+ * The schema most tests give an app, as the app itself sends it: `role`
+ * (required, with a default, visible to the person) and two optional keys.
+ */
+export const BASIC_SCHEMA = {
+  type: "object",
+  properties: {
+    role: { type: "string", enum: ["user", "administrator"], default: "user", "x-chancela-selfVisible": true },
+    usertype: { type: "string" },
+    plan: { type: "string" },
+  },
+  required: ["role"],
+};
+
+/** The app defines its own schema, with its credential. */
+export async function defineSchema(app: App, credential: string, doc: unknown = BASIC_SCHEMA): Promise<Answer> {
+  const sent = await api(app, credential, "PUT", "/schema", doc);
+  if (sent.status !== 200) throw new Error(`could not define the schema: ${JSON.stringify(sent.body)}`);
+  return sent;
 }
 
-/** The schema most tests use: `role` (required, with a default) and two optional keys. */
-export async function basicSchema(app: App, cookie: string) {
-  for (const key of [
-    { key: "role", type: "string", required: true, default: "user", allowed: ["user", "administrator"], selfVisible: true },
-    { key: "backoffice.usertype", type: "string" },
-    { key: "billing.plan", type: "string" },
-  ]) {
-    const made = await panel(app, cookie, "POST", "/api/admin/schema", key);
-    if (made.status !== 201) throw new Error(`could not create ${key.key}: ${JSON.stringify(made.body)}`);
-  }
+/** Creates an app with these powers and sites and, when given, the schema it defines for itself; returns its id and credential. */
+export async function makeApp(app: App, cookie: string, name: string, schema: unknown = null, powers: Record<string, boolean> = {}, origins: string[] = []) {
+  const created = await panel(app, cookie, "POST", "/api/admin/apps", { name });
+  if (created.status !== 201) throw new Error(`could not create the app: ${JSON.stringify(created.body)}`);
+  const changed = await panel(app, cookie, "PATCH", `/api/admin/apps/${created.body.id}`, { powers, origins });
+  if (changed.status !== 200) throw new Error(`could not set the powers: ${JSON.stringify(changed.body)}`);
+  if (schema !== null) await defineSchema(app, created.body.credential, schema);
+  return created.body as { id: string; credential: string };
 }
 
 /** Chancela's database in memory, to follow one function on its own. */

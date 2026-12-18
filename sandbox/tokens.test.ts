@@ -1,17 +1,16 @@
 import type { App, Tests } from "../deps/testing.ts";
 import type { AppRow } from "./apps.ts";
 import { checkApiToken } from "./tokens.ts";
-import { api, basicSchema, makeApp, memoryDb, panel, rootSession, scenario, signIn } from "./testkit.ts";
+import { api, BASIC_SCHEMA, makeApp, memoryDb, panel, rootSession, scenario, signIn } from "./testkit.ts";
 
 const resolve = (app: App, credential: string, token: unknown) => api(app, credential, "POST", "/tokens/resolve", { token });
 
 /** The root, the basic schema, an app that reads `role` and accepts tokens, and Ana signed in. */
 async function start(app: App, google: Parameters<typeof signIn>[1]) {
   const root = await rootSession(app, google);
-  await basicSchema(app, root);
-  const board = await makeApp(app, root, "board", { role: { read: true } });
+  const board = await makeApp(app, root, "board", BASIC_SCHEMA);
   await panel(app, root, "PATCH", `/api/admin/apps/${board.id}`, { allowTokens: true });
-  await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { "billing.plan": "gold" } });
+  await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org" });
   const { cookie } = await signIn(app, google, "ana@example.org");
   return { root, board, ana: cookie as string };
 }
@@ -31,7 +30,7 @@ export default function (tests: Tests) {
 
     const answer = await resolve(app, board.credential, made.body.token);
     assert.equal(answer.status, 200);
-    assert.equal({ ...answer.body, expires_at: 0 }, { valid: true, email: "ana@example.org", expires_at: 0, props: { role: "user" } }, "only the props the app may read");
+    assert.equal({ ...answer.body, expires_at: 0 }, { valid: true, email: "ana@example.org", expires_at: 0, admin: false, root: false, props: { role: "user" } }, "who it is, with this app's props");
     assert.equal(answer.body.expires_at, made.body.expiresAt);
 
     const listed = await panel(app, ana, "GET", "/api/me/tokens");
@@ -47,7 +46,7 @@ export default function (tests: Tests) {
 
   scenario(tests, "a token works for its own app only, and never as a sign-in", async (app, google) => {
     const { root, board, ana } = await start(app, google);
-    const other = await makeApp(app, root, "other", { role: { read: true } });
+    const other = await makeApp(app, root, "other", BASIC_SCHEMA);
     const closed = await panel(app, ana, "POST", "/api/me/tokens", { app: other.id, name: "x" });
     assert.equal([closed.status, closed.body.error], [404, "app_not_found"], "an app that does not accept tokens is not offered");
     await panel(app, root, "PATCH", `/api/admin/apps/${other.id}`, { allowTokens: true });

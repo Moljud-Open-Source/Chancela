@@ -2,7 +2,7 @@ import type { Database } from "../deps/databases.ts";
 import type { Tests } from "../deps/testing.ts";
 import { readConfig } from "./config.ts";
 import { viewerOf } from "./sessions.ts";
-import { panel, ROOT, rootSession, scenario, SECRETS, signIn } from "./testkit.ts";
+import { makeApp, panel, ROOT, rootSession, scenario, SECRETS, signIn } from "./testkit.ts";
 import { rootState } from "./users.ts";
 
 export default function (tests: Tests) {
@@ -119,9 +119,10 @@ export default function (tests: Tests) {
 
   scenario(tests, "a registered user signs in and sees only their own profile, read only", async (app, google) => {
     const root = await rootSession(app, google);
-    await panel(app, root, "POST", "/api/admin/schema", { key: "role", type: "string", required: true, default: "user", selfVisible: true });
-    await panel(app, root, "POST", "/api/admin/schema", { key: "internal.note", type: "string" });
-    const created = await panel(app, root, "POST", "/api/admin/users", { email: "Ana@Example.org", props: { "internal.note": "hidden from her" } });
+    const portal = await makeApp(app, root, "portal", { type: "object", required: ["role"], properties: {
+      role: { type: "string", default: "user", "x-chancela-selfVisible": true }, "internal.note": { type: "string" },
+    } });
+    const created = await panel(app, root, "POST", "/api/admin/users", { email: "Ana@Example.org", props: { [portal.id]: { "internal.note": "hidden from her" } } });
     assert.equal(created.status, 201);
 
     const ana = await signIn(app, google, "ana@example.org");
@@ -129,7 +130,7 @@ export default function (tests: Tests) {
     assert.equal((await app.fetch("/", { headers: { Cookie: ana.cookie! } })).headers.get("Location"), "/me");
     assert.equal((await app.fetch("/admin/", { headers: { Cookie: ana.cookie! } })).headers.get("Location"), "/me");
     const page = await (await app.fetch("/me", { headers: { Cookie: ana.cookie! } })).text();
-    assert(page.includes("ana@example.org") && page.includes("role"), "her e-mail and the visible prop");
+    assert(page.includes("ana@example.org") && page.includes("portal") && page.includes("role"), "her e-mail, the app and the visible prop");
     assert(!page.includes("internal.note") && !page.includes("hidden from her"), "a prop not marked as visible is not shown");
     assert(!page.includes("<form") && !page.includes("<input"), "nothing to edit");
 

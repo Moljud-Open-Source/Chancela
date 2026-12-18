@@ -114,10 +114,7 @@ export async function finishGoogle(request: Request, config: Config, origin: str
     // Google account is not pinned either, or a changed account could lock
     // everybody out with no administrator left to release it.
     if (!user) {
-      statements.push(
-        ["INSERT INTO users (email, authorized_by_environment, google_sub, created_at, updated_at) VALUES (?, 1, ?, ?, ?)", email, claims.sub, now, now],
-        ["INSERT OR IGNORE INTO user_props (email, key, value) SELECT ?, key, default_value FROM schema_keys WHERE default_value IS NOT NULL", email],
-      );
+      statements.push(["INSERT INTO users (email, authorized_by_environment, google_sub, created_at, updated_at) VALUES (?, 1, ?, ?, ?)", email, claims.sub, now, now]);
     } else {
       statements.push(["UPDATE users SET authorized_by_environment = 1, active = 1, google_sub = ?, updated_at = ? WHERE email = ?", claims.sub, now, email]);
     }

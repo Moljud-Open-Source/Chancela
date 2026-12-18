@@ -22,13 +22,13 @@ const answer = await fetch("https://chancela.example.org/api/v1/sessions/resolve
 }).then((response) => response.json());
 
 if (answer.next) return redirect(answer.next, { "Set-Cookie": answer.set_cookie }); // to sign in, or back here signed in
-// answer.email and answer.props: the person is signed in.
+// answer.email, answer.admin and answer.props: the person is signed in.
 ```
 
 That is all. One call, one field to look at:
 
 - **`answer.next` is an address**: send the person there, with `answer.set_cookie` as a `Set-Cookie` header when it is present. Either they are not signed in and `next` is Chancela's sign-in page, or they just came back from it and `next` is the same address they are at, cleaned of the code.
-- **`answer.next` is `null`**: the person is signed in. `answer.email` and `answer.props` say who.
+- **`answer.next` is `null`**: the person is signed in. `answer.email` says who, `answer.admin` whether they are an administrator of Chancela, and `answer.props` what your app keeps about them.
 
 Keep the two-way lookup of `token` as it is: it is what makes your own cookie and the one-time code both work with one block.
 
@@ -54,7 +54,7 @@ Keep the two-way lookup of `token` as it is: it is what makes your own cookie an
 
    ```json
    {
-     "valid": true, "email": "ana@example.org", "expires_at": 1764460800000, "props": { "role": "user" },
+     "valid": true, "email": "ana@example.org", "expires_at": 1764460800000, "admin": false, "root": false, "props": { "role": "user" },
      "token": "7Hs…",
      "next": "https://app.example.com/orders",
      "set_cookie": "chancela_app_session=7Hs…; Path=/; Max-Age=43180; HttpOnly; SameSite=Lax; Secure"
@@ -63,7 +63,7 @@ Keep the two-way lookup of `token` as it is: it is what makes your own cookie an
 
    Send `set_cookie` as a `Set-Cookie` header and redirect to `next`: the same address without the code, so it does not stay in the address bar or history. The code is now used up. (`Secure` is left out when the site is `http://localhost`, where browsers would otherwise drop the cookie.)
 
-5. **Every later request** carries your `chancela_app_session` cookie. The answer is `valid: true` with e-mail, props and `next: null`, or `valid: false` with a fresh `next` when the token no longer opens anything: the person signed out of Chancela, the 12-hour session ended, or they were deactivated. The same redirect handles it.
+5. **Every later request** carries your `chancela_app_session` cookie. The answer is `valid: true` with e-mail, `admin`, props and `next: null`, or `valid: false` with a fresh `next` when the token no longer opens anything: the person signed out of Chancela, the 12-hour session ended, or they were deactivated. The same redirect handles it.
 
 ## `return_url`
 

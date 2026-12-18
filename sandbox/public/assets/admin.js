@@ -42,11 +42,10 @@ async function call(method, path, body) {
 function problem(data) {
   let text = t(`error.${data.error}`);
   if (text === `error.${data.error}`) text = `${t("error.unexpected")} (${data.error})`;
+  if (data.app) text += ` — ${data.app}`;
   if (data.key) text += ` — ${data.key}`;
   if (data.keyword) text += ` (${data.keyword})`;
   if (data.problem) text += ` (${t(`error.value.${data.problem}`)})`;
-  if (data.count) text += ` ${t("error.affected", { count: data.count })}`;
-  if (data.emails?.length) text += ` ${data.emails.join(", ")}${data.count > data.emails.length ? "…" : ""}`;
   return text;
 }
 
@@ -58,7 +57,7 @@ const button = (text, onclick, kind = "") => h("button", { type: "button", class
 const field = (label, input, hint) => h("label", { class: "field" }, h("span", { class: "label" }, label), input, hint ? h("small", {}, hint) : null);
 const check = (label, input, hint) => h("label", { class: "check" }, input, h("span", {}, label, hint ? h("small", {}, hint) : null));
 
-const TABS = { users: showUsers, schema: showSchema, apps: showApps, audit: showAudit };
+const TABS = { users: showUsers, apps: showApps, audit: showAudit };
 
 function show() {
   const tab = TABS[location.hash.slice(1)] ? location.hash.slice(1) : "users";
@@ -108,7 +107,7 @@ function propsForm(keys, props, isNew) {
     return field(title, input, def.description);
   });
   return {
-    element: keys.length ? h("div", { class: "props" }, rows) : h("p", { class: "muted" }, t("props.no_schema")),
+    element: h("div", { class: "props" }, rows),
     read() {
       const out = {};
       for (const [key, read] of readers) {
@@ -159,24 +158,29 @@ async function showUsers() {
 
 async function editUser(email) {
   const isNew = email === null;
-  const [schema, found] = await Promise.all([
-    call("GET", "/api/admin/schema"),
-    isNew ? { ok: true, data: { props: {} } } : call("GET", `/api/admin/users/${encodeURIComponent(email)}`),
-  ]);
-  if (!schema.ok || !found.ok) return root.replaceChildren(notice(problem(schema.ok ? found.data : schema.data)), button(t("common.back"), show));
+  const found = isNew
+    ? await call("GET", "/api/admin/apps").then((apps) => ({ ok: apps.ok, data: apps.ok ? { apps: apps.data.apps.filter((app) => app.schema.length).map((app) => ({ id: app.id, name: app.name, keys: app.schema, props: {} })) } : apps.data }))
+    : await call("GET", `/api/admin/users/${encodeURIComponent(email)}`);
+  if (!found.ok) return root.replaceChildren(notice(problem(found.data)), button(t("common.back"), show));
   const user = found.data;
   const path = `/api/admin/users/${encodeURIComponent(email ?? "")}`;
   const message = h("div");
   const say = (result) => (result.ok ? show() : message.replaceChildren(notice(problem(result.data))));
   const emailInput = h("input", { type: "email", required: true, autocomplete: "off" });
   const adminInput = h("input", { type: "checkbox" });
-  const form = propsForm(schema.data.keys, user.props, isNew);
+  // The props, app by app: each app's keys come from its own schema, and its values concern it alone.
+  const forms = user.apps.map((app) => {
+    // A new user starts at every default; the form shows them filled in.
+    const props = isNew ? Object.fromEntries(app.keys.filter((def) => def.default !== null).map((def) => [def.key, def.default])) : app.props;
+    return { app, form: propsForm(app.keys, props, isNew) };
+  });
+  const readProps = () => Object.fromEntries(forms.map(({ app, form }) => [app.id, form.read()]));
 
   const save = async (event) => {
     event.preventDefault();
     say(isNew
-      ? await call("POST", "/api/admin/users", { email: emailInput.value, isAdmin: adminInput.checked, props: form.read() })
-      : await call("PATCH", path, { props: form.read() }));
+      ? await call("POST", "/api/admin/users", { email: emailInput.value, isAdmin: adminInput.checked, props: readProps() })
+      : await call("PATCH", path, { props: readProps() }));
   };
   const change = (body, question) => async () => { if (!question || confirm(question)) say(await call("PATCH", path, body)); };
   const remove = async () => {
@@ -208,136 +212,17 @@ async function editUser(email) {
     message,
     h("form", { class: "card", onsubmit: save },
       isNew ? [field(t("users.email"), emailInput), check(t("users.is_admin"), adminInput, t("users.is_admin_hint"))] : h("p", { class: "muted" }, t("users.created_at", { date: when(user.createdAt) })),
-      h("h3", {}, t("users.props")), form.element,
+      h("h3", {}, t("users.props")),
+      h("p", { class: "muted" }, t("users.props_hint")),
+      forms.length ? forms.map(({ app, form }) => h("section", { class: "app-props" }, h("h4", {}, app.name), form.element)) : h("p", { class: "muted" }, t("props.no_apps")),
       h("div", { class: "buttons" }, h("button", { type: "submit", class: "primary" }, t("common.save")))),
     photo,
     actions);
 }
 
-// ---- Schema -----------------------------------------------------------------
-
-const TYPES = ["string", "integer", "number", "boolean", "string[]"];
-const list = (text) => text.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
-
-async function showSchema() {
-  const { ok, data } = await call("GET", "/api/admin/schema");
-  if (!ok) return root.replaceChildren(notice(problem(data)));
-  const remove = async (def) => {
-    const impact = await call("GET", `/api/admin/schema/${encodeURIComponent(def.key)}/impact`);
-    if (!impact.ok) return root.prepend(notice(problem(impact.data)));
-    if (!confirm(t("schema.delete_confirm", { key: def.key, users: impact.data.users, apps: impact.data.apps }))) return;
-    const result = await call("DELETE", `/api/admin/schema/${encodeURIComponent(def.key)}`);
-    result.ok ? show() : root.prepend(notice(problem(result.data)));
-  };
-  const picker = h("input", { type: "file", accept: ".json,application/json,application/schema+json", hidden: true, onchange: () => picker.files[0] && importFile(picker.files[0]) });
-  root.replaceChildren(
-    h("div", { class: "toolbar" }, h("h2", {}, t("nav.schema")),
-      h("div", { class: "buttons" },
-        h("a", { class: "button", href: "/api/admin/schema/export", download: "chancela-schema.json", title: t("schema.export_hint") }, t("schema.export")),
-        button(t("schema.import"), () => picker.click()),
-        button(t("schema.new"), () => editKey(null), "primary"))),
-    picker,
-    h("p", { class: "muted" }, t("schema.intro")),
-    h("table", {},
-      h("thead", {}, h("tr", {}, ["schema.key", "schema.type", "schema.default", "schema.description"].map((key) => h("th", {}, t(key))), h("th", {}))),
-      h("tbody", {}, data.keys.length ? data.keys.map((def) => h("tr", {},
-        h("td", {}, h("code", {}, def.key), " ", def.required ? badge(t("schema.required"), "warn") : null, def.selfVisible ? badge(t("schema.visible")) : null),
-        h("td", {}, def.type, def.allowed ? h("small", {}, ` (${def.allowed.join(", ")})`) : null),
-        h("td", {}, def.default === null ? "—" : h("code", {}, JSON.stringify(def.default))),
-        h("td", {}, def.description),
-        h("td", { class: "actions" }, button(t("common.edit"), () => editKey(def)), button(t("common.delete"), () => remove(def), "danger"))))
-        : h("tr", {}, h("td", { colSpan: 5, class: "muted" }, t("schema.none"))))));
-}
-
-/** Reads a file made by the export, shows what importing it would do, and applies it only when asked. */
-async function importFile(file) {
-  let doc;
-  try {
-    doc = JSON.parse(await file.text());
-  } catch {
-    return root.prepend(notice(problem({ error: "invalid_file" })));
-  }
-  const preview = await call("POST", "/api/admin/schema/import?dryRun=1", doc);
-  if (!preview.ok) return root.prepend(notice(problem(preview.data)));
-  const { created, updated, unchanged, absent, filled } = preview.data;
-  const message = h("div");
-  const keys = (title, names, kind = "") => names.length
-    ? h("div", { class: "field" }, h("span", { class: "label" }, title), h("p", {}, names.map((name) => [badge(name, kind), " "])))
-    : null;
-  const apply = async () => {
-    const result = await call("POST", "/api/admin/schema/import", doc);
-    if (!result.ok) return message.replaceChildren(notice(problem(result.data)));
-    await show();
-    root.prepend(notice(t("schema.import_done"), "ok"));
-  };
-  const changes = created.length + updated.length > 0;
-  root.replaceChildren(
-    h("div", { class: "toolbar" }, h("h2", {}, t("schema.import_title")), button(t("common.back"), show)),
-    message,
-    h("div", { class: "card" },
-      h("p", {}, t("schema.import_intro", { file: file.name })),
-      keys(t("schema.import_created"), created),
-      keys(t("schema.import_updated"), updated, "warn"),
-      keys(t("schema.import_unchanged"), unchanged),
-      keys(t("schema.import_absent"), absent),
-      filled > 0 ? h("p", {}, t("schema.import_filled", { count: filled })) : null,
-      changes
-        ? h("div", { class: "buttons" }, button(t("schema.import_apply"), apply, "primary"))
-        : h("p", { class: "muted" }, t("schema.import_nothing"))));
-}
-
-function editKey(def) {
-  const isNew = def === null;
-  const key = h("input", { type: "text", required: true, value: def?.key ?? "", disabled: !isNew, placeholder: "backoffice.usertype" });
-  const type = h("select", {}, TYPES.map((name) => h("option", { value: name }, name)));
-  type.value = def?.type ?? "string";
-  const required = h("input", { type: "checkbox", checked: def?.required ?? false });
-  const visible = h("input", { type: "checkbox", checked: def?.selfVisible ?? false });
-  const fallback = h("input", { type: "text", value: def?.default === null || def === null ? "" : Array.isArray(def.default) ? def.default.join(", ") : String(def.default) });
-  const allowed = h("textarea", { rows: 3, value: (def?.allowed ?? []).join("\n") });
-  const maxLength = h("input", { type: "number", min: 1, max: 4000, value: def?.maxLength ?? "" });
-  const description = h("input", { type: "text", maxLength: 500, value: def?.description ?? "" });
-  const message = h("div");
-  const textOnly = [field(t("schema.allowed"), allowed, t("schema.allowed_hint")), field(t("schema.max_length"), maxLength)];
-  const sync = () => { for (const el of textOnly) el.hidden = !type.value.startsWith("string"); };
-  type.addEventListener("change", sync);
-  sync();
-
-  const readDefault = () => {
-    const text = fallback.value.trim();
-    if (text === "") return null;
-    if (type.value === "integer" || type.value === "number") return Number(text);
-    if (type.value === "boolean") return ["true", "1", t("common.yes").toLowerCase()].includes(text.toLowerCase()) ? true : ["false", "0", t("common.no").toLowerCase()].includes(text.toLowerCase()) ? false : text;
-    return type.value === "string[]" ? list(text) : text;
-  };
-  const save = async (event) => {
-    event.preventDefault();
-    const textual = type.value.startsWith("string");
-    const body = {
-      key: key.value.trim(), type: type.value, required: required.checked, selfVisible: visible.checked, default: readDefault(),
-      description: description.value, allowed: textual ? list(allowed.value) : null, maxLength: textual && maxLength.value ? Number(maxLength.value) : null,
-    };
-    const result = isNew ? await call("POST", "/api/admin/schema", body) : await call("PUT", `/api/admin/schema/${encodeURIComponent(def.key)}`, body);
-    result.ok ? show() : message.replaceChildren(notice(problem(result.data)));
-  };
-
-  root.replaceChildren(
-    h("div", { class: "toolbar" }, h("h2", {}, isNew ? t("schema.new") : def.key), button(t("common.back"), show)),
-    message,
-    h("form", { class: "card", onsubmit: save },
-      field(t("schema.key"), key, t("schema.key_hint")),
-      field(t("schema.type"), type, isNew ? null : t("schema.change_hint")),
-      textOnly,
-      check(t("schema.required"), required, t("schema.required_hint")),
-      field(t("schema.default"), fallback, t("schema.default_hint")),
-      field(t("schema.description"), description),
-      check(t("schema.visible"), visible, t("schema.visible_hint")),
-      h("div", { class: "buttons" }, h("button", { type: "submit", class: "primary" }, t("common.save")))));
-}
-
 // ---- Apps -------------------------------------------------------------------
 
-const POWERS = ["list", "create", "deactivate", "delete"];
+const POWERS = ["list", "create", "deactivate", "write", "delete"];
 
 /** Shows a credential the only time it exists in plain text. */
 function reveal(credential) {
@@ -371,7 +256,7 @@ async function showApps() {
         h("td", {}, app.name),
         h("td", {}, app.hasCredential ? h("code", {}, `${app.keyPrefix}…`) : badge(t("apps.no_credential"), "warn")),
         h("td", {}, POWERS.filter((power) => app.powers[power]).map((power) => badge(t(`apps.power.${power}`), power === "delete" ? "danger" : "")),
-          ` ${t("apps.keys_count", { count: Object.keys(app.permissions).length })}`,
+          ` ${t("apps.keys_count", { count: app.schema.length })}`,
           app.origins.length ? [" ", badge(t("apps.badge.signin"))] : null,
           app.allowTokens ? [" ", badge(t("apps.badge.tokens"))] : null),
         h("td", { class: "actions" }, button(t("common.edit"), () => editApp(app, data.sso)))))
@@ -387,11 +272,21 @@ const answer = await fetch("${sso.origin}/api/v1/sessions/resolve", {
   body: JSON.stringify({ token, return_url: currentUrl }),
 }).then((response) => response.json());
 if (answer.next) return redirect(answer.next, { "Set-Cookie": answer.set_cookie }); // to sign in, or back here signed in
-// answer.email and answer.props: the person is signed in.`;
+// answer.email, answer.admin and answer.props: the person is signed in.`;
+
+/** The app's schema, read only: the app defines it through the API, or an administrator loads a file. */
+function schemaTable(keys) {
+  if (!keys.length) return h("p", { class: "muted" }, t("apps.schema_none"));
+  return h("table", {},
+    h("thead", {}, h("tr", {}, ["schema.key", "schema.type", "schema.default", "schema.description"].map((key) => h("th", {}, t(key))))),
+    h("tbody", {}, keys.map((def) => h("tr", {},
+      h("td", {}, h("code", {}, def.key), " ", def.required ? badge(t("schema.required"), "warn") : null, def.selfVisible ? badge(t("schema.visible")) : null),
+      h("td", {}, def.type, def.allowed ? h("small", {}, ` (${def.allowed.join(", ")})`) : null),
+      h("td", {}, def.default === null ? "—" : h("code", {}, JSON.stringify(def.default))),
+      h("td", {}, def.description)))));
+}
 
 async function editApp(app, sso) {
-  const schema = await call("GET", "/api/admin/schema");
-  if (!schema.ok) return root.replaceChildren(notice(problem(schema.data)));
   const path = `/api/admin/apps/${encodeURIComponent(app.id)}`;
   const message = h("div");
   const name = h("input", { type: "text", required: true, maxLength: 60, value: app.name });
@@ -399,33 +294,12 @@ async function editApp(app, sso) {
   const allowTokens = h("input", { type: "checkbox", checked: app.allowTokens });
   const origins = h("textarea", { rows: 3, value: app.origins.join("\n"), placeholder: "https://app.example.org", spellcheck: false });
   const code = snippet(sso);
-  const writeWarning = notice(t("apps.write_warning"), "warn");
-  const boxes = schema.data.keys.map((def) => ({
-    key: def.key,
-    read: h("input", { type: "checkbox", checked: app.permissions[def.key]?.read ?? false, "aria-label": `${t("apps.read")} ${def.key}` }),
-    write: h("input", { type: "checkbox", checked: app.permissions[def.key]?.write ?? false, "aria-label": `${t("apps.write")} ${def.key}` }),
-  }));
-  const sync = () => { writeWarning.hidden = !boxes.some((box) => box.write.checked); };
-  for (const box of boxes) box.write.addEventListener("change", sync);
-  sync();
-
-  // Props are grouped by the prefix before the first dot (the system they belong to).
-  const groups = new Map();
-  for (const box of boxes) {
-    const prefix = box.key.includes(".") ? box.key.slice(0, box.key.indexOf(".")) : "";
-    groups.set(prefix, [...(groups.get(prefix) ?? []), box]);
-  }
-  const rows = [...groups].flatMap(([prefix, members]) => [
-    prefix ? h("tr", { class: "group" }, h("th", { colSpan: 3 }, prefix)) : null,
-    members.map((box) => h("tr", {}, h("td", {}, h("code", {}, box.key)), h("td", { class: "center" }, box.read), h("td", { class: "center" }, box.write))),
-  ]);
 
   const save = async (event) => {
     event.preventDefault();
     const result = await call("PATCH", path, {
       name: name.value,
       powers: Object.fromEntries(POWERS.map((power) => [power, powers[power].checked])),
-      permissions: Object.fromEntries(boxes.map((box) => [box.key, { read: box.read.checked, write: box.write.checked }])),
       origins: origins.value.split("\n").map((line) => line.trim()).filter(Boolean),
       allowTokens: allowTokens.checked,
     });
@@ -436,18 +310,27 @@ async function editApp(app, sso) {
     const result = action === "delete" ? await call("DELETE", path) : await call("POST", `${path}/${action}`);
     result.ok ? done(result.data) : message.replaceChildren(notice(problem(result.data)));
   };
+  // Loading a file replaces the whole schema, as the app itself would through the API.
+  const picker = h("input", { type: "file", accept: ".json,application/json,application/schema+json", hidden: true, onchange: () => picker.files[0] && load(picker.files[0]) });
+  const load = async (file) => {
+    let doc;
+    try {
+      doc = JSON.parse(await file.text());
+    } catch {
+      return message.replaceChildren(notice(problem({ error: "invalid_file" })));
+    }
+    if (!confirm(t("apps.schema_replace_confirm", { name: app.name, file: file.name }))) return;
+    const result = await call("PUT", `${path}/schema`, doc);
+    if (!result.ok) return message.replaceChildren(notice(problem(result.data)));
+    await show();
+    root.prepend(notice(t("apps.schema_replaced", { created: result.data.created.length, updated: result.data.updated.length, removed: result.data.removed.length, dropped: result.data.dropped }), "ok"));
+  };
 
   root.replaceChildren(
     h("div", { class: "toolbar" }, h("h2", {}, app.name), button(t("common.back"), show)),
     message,
     h("form", { class: "card", onsubmit: save },
       field(t("apps.name"), name),
-      h("h3", {}, t("apps.permissions")),
-      h("p", { class: "muted" }, t("apps.permissions_hint")),
-      boxes.length ? h("table", { class: "permissions" },
-        h("thead", {}, h("tr", {}, h("th", {}, t("schema.key")), h("th", { class: "center" }, t("apps.read")), h("th", { class: "center" }, t("apps.write")))),
-        h("tbody", {}, rows)) : h("p", { class: "muted" }, t("props.no_schema")),
-      writeWarning,
       h("h3", {}, t("apps.powers")),
       h("p", { class: "muted" }, t("apps.powers_hint")),
       POWERS.map((power) => check(t(`apps.power.${power}`), powers[power], t(`apps.power.${power}_hint`))),
@@ -457,6 +340,15 @@ async function editApp(app, sso) {
       h("h3", {}, t("apps.tokens")),
       check(t("apps.tokens_allow"), allowTokens, t("apps.tokens_hint")),
       h("div", { class: "buttons" }, h("button", { type: "submit", class: "primary" }, t("common.save")))),
+    h("section", { class: "card" },
+      h("h3", {}, t("apps.schema")),
+      h("p", { class: "muted" }, t("apps.schema_hint")),
+      h("p", { class: "muted" }, t("apps.admin_note")),
+      schemaTable(app.schema),
+      picker,
+      h("div", { class: "buttons" },
+        app.schema.length ? h("a", { class: "button", href: `${path}/schema`, download: "chancela-schema.json", title: t("schema.export_hint") }, t("schema.export")) : null,
+        button(t("schema.import"), () => picker.click()))),
     h("section", { class: "card" },
       h("h3", {}, t("apps.snippet")),
       h("p", { class: "muted" }, t("apps.snippet_hint")),
@@ -473,7 +365,7 @@ async function editApp(app, sso) {
 
 // ---- Audit log --------------------------------------------------------------
 
-const ACTIONS = ["login", "user", "root", "schema", "app", "token"];
+const ACTIONS = ["login", "user", "root", "app", "token"];
 
 async function showAudit() {
   const actor = h("input", { type: "search", placeholder: t("audit.actor") , "aria-label": t("audit.actor") });

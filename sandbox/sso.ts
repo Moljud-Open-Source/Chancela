@@ -1,11 +1,12 @@
 import type { Database } from "../deps/databases.ts";
-import type { AppRow, Permissions } from "./apps.ts";
+import type { AppRow } from "./apps.ts";
 import { auditStatement } from "./audit.ts";
 import type { Statement } from "./db.ts";
 import { clientAddress, cookie, randomToken, readCookie, redirect, sha256Hex } from "./security.ts";
 import { sessionHashOf, viewerOf } from "./sessions.ts";
 import { hit, KEY_WINDOW, SSO_LIMIT } from "./throttle.ts";
-import { propsFromRows, rootState } from "./users.ts";
+import { propsOf, type Schema } from "./schema.ts";
+import { propsFromRows, rootState, standing } from "./users.ts";
 
 // Sign-in for the other apps of the organization. Someone who signed in to
 // Chancela is also signed in to them: the app sends the person to Chancela,
@@ -160,37 +161,36 @@ export async function startAppLogin(
 
 // ---- What the apps ask ----------------------------------------------------------
 
-export type Checked = { email: string; expires_at: number; props: Record<string, unknown>; token?: string };
+export type Checked = { email: string; expires_at: number; admin: boolean; root: boolean; props: Record<string, unknown>; token?: string };
 
-type Holder = { email: string; expires_at: number; active: number; authorized_by_environment: number };
+type Holder = { email: string; expires_at: number; active: number; is_admin: number; authorized_by_environment: number };
 
-const HOLDER = "s.email, s.expires_at, u.active, u.authorized_by_environment";
+const HOLDER = "s.email, s.expires_at, u.active, u.is_admin, u.authorized_by_environment";
 
 /**
- * Who holds `token`, as this app may see them; or null when it opens nothing.
- * `token` is either a session token issued to this app or a one-time code,
- * which is used up here and answered with a new token in `token` for the app
- * to keep. The user is looked up again every time, as for Chancela's own panel.
+ * Who holds `token`, as this app sees them (whether they administer Chancela,
+ * and the app's own props); or null when it opens nothing. `token` is either
+ * a session token issued to this app or a one-time code, which is used up
+ * here and answered with a new token in `token` for the app to keep. The user
+ * is looked up again every time, as for Chancela's own panel.
  */
 export async function checkSession(
-  db: Database, token: string, app: AppRow, permissions: Permissions, rootEmail: string | null,
+  db: Database, token: string, app: AppRow, schema: Schema, rootEmail: string | null,
 ): Promise<Checked | null> {
   const hash = await sha256Hex(token);
   const now = Date.now();
-  const answer = (holder: Holder | undefined, props: unknown[], issued?: string): Checked | null => {
+  const answer = (holder: Holder | undefined, stored: unknown[], issued?: string): Checked | null => {
     if (!holder) return null;
     const root = rootState(holder, rootEmail);
     if (root === "stale" || (root !== "current" && holder.active !== 1)) return null;
-    const visible: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(propsFromRows(props))) if (permissions.get(key)?.read) visible[key] = value;
-    return { email: holder.email, expires_at: holder.expires_at, props: visible, ...(issued ? { token: issued } : {}) };
+    return { email: holder.email, expires_at: holder.expires_at, ...standing(holder, rootEmail), props: propsOf(schema, propsFromRows(stored)), ...(issued ? { token: issued } : {}) };
   };
 
   const [holders, props] = await db.batch([
     [`SELECT ${HOLDER} FROM session_tokens t JOIN sessions s ON s.token_hash = t.session_hash JOIN users u ON u.email = s.email
       WHERE t.token_hash = ? AND s.expires_at > ? AND t.app_id = ?`, hash, now, app.id],
-    [`SELECT p.key, p.value FROM session_tokens t JOIN sessions s ON s.token_hash = t.session_hash JOIN user_props p ON p.email = s.email
-      WHERE t.token_hash = ?`, hash],
+    [`SELECT p.key, p.value FROM session_tokens t JOIN sessions s ON s.token_hash = t.session_hash JOIN app_user_props p ON p.email = s.email
+      WHERE t.token_hash = ? AND p.app_id = ?`, hash, app.id],
   ]);
   if (holders.length > 0) return answer(holders[0] as Holder, props);
 
@@ -202,7 +202,7 @@ export async function checkSession(
   const issued = randomToken();
   const [found, theirs] = await db.batch([
     [`SELECT ${HOLDER} FROM sessions s JOIN users u ON u.email = s.email WHERE s.token_hash = ? AND s.expires_at > ?`, code.session_hash, now],
-    ["SELECT p.key, p.value FROM sessions s JOIN user_props p ON p.email = s.email WHERE s.token_hash = ?", code.session_hash],
+    ["SELECT p.key, p.value FROM sessions s JOIN app_user_props p ON p.email = s.email WHERE s.token_hash = ? AND p.app_id = ?", code.session_hash, app.id],
     ["INSERT INTO session_tokens (token_hash, session_hash, app_id, created_at) VALUES (?, ?, ?, ?)", await sha256Hex(issued), code.session_hash, app.id, now],
   ]);
   return answer(found[0] as Holder | undefined, theirs, issued);

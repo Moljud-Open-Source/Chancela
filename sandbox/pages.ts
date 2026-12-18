@@ -4,9 +4,9 @@ import { embed, escape, page } from "./html.ts";
 import { TEXTS, type Language, type Translate } from "./i18n.ts";
 import type { Texts } from "./i18n/en.ts";
 import { label } from "./label.ts";
-import type { KeyDef } from "./schema.ts";
 import type { Viewer } from "./sessions.ts";
 import type { AppLoginError } from "./sso.ts";
+import type { AppProps } from "./users.ts";
 
 // The pages. Each one is server-rendered in the person's language.
 
@@ -77,17 +77,20 @@ function tokenTexts(language: Language): Partial<Texts> {
 }
 
 /**
- * The person's own profile: the photo of their Google account and the props
- * marked as visible to them, read only; and, when some app accepts them, their
- * API tokens (`assets/tokens.js` draws that part).
+ * The person's own profile: the photo of their Google account and, app by
+ * app, the props marked as visible to them, read only; and, when some app
+ * accepts them, their API tokens (`assets/tokens.js` draws that part).
  */
-export function profilePage(frame: Frame, viewer: Viewer, keys: KeyDef[], props: Record<string, unknown>, tokensOffered = false): Response {
+export function profilePage(frame: Frame, viewer: Viewer, apps: AppProps[], tokensOffered = false): Response {
   const { t } = frame;
   const { photoAt } = viewer;
   const yesNo = (value: unknown) => (typeof value === "boolean" ? t(value ? "common.yes" : "common.no") : shown(value));
-  const rows = keys
-    .filter((def) => def.selfVisible && def.key in props)
-    .map((def) => `<tr><th scope="row"><code>${escape(def.key)}</code>${def.description ? `<small>${escape(def.description)}</small>` : ""}</th><td>${escape(yesNo(props[def.key]))}</td></tr>`);
+  const sections = apps.flatMap((app) => {
+    const rows = app.keys
+      .filter((def) => def.selfVisible && def.key in app.props)
+      .map((def) => `<tr><th scope="row"><code>${escape(def.key)}</code>${def.description ? `<small>${escape(def.description)}</small>` : ""}</th><td>${escape(yesNo(app.props[def.key]))}</td></tr>`);
+    return rows.length ? [`<h3>${escape(app.name)}</h3><table class="plain">${rows.join("")}</table>`] : [];
+  });
   return page({
     ...frame, viewer, title: t("me.title"), scripts: ["/assets/session.js", ...(tokensOffered ? ["/assets/tokens.js"] : [])],
     body: `<section class="card narrow">
@@ -103,7 +106,7 @@ ${photoAt === null
 <tr><th scope="row">${escape(t("me.role"))}</th><td>${escape(t(`me.role.${viewer.role}`))}</td></tr>
 </table>
 <h2>${escape(t("me.props"))}</h2>
-${rows.length ? `<table class="plain">${rows.join("")}</table>` : `<p class="muted">${escape(t("me.no_props"))}</p>`}
+${sections.length ? sections.join("") : `<p class="muted">${escape(t("me.no_props"))}</p>`}
 ${viewer.role === "user" ? "" : `<p><a class="button" href="/admin/">${escape(t("me.open_admin"))}</a></p>`}
 </section>${tokensOffered ? `
 <section class="card narrow" id="tokens"><h2>${escape(t("tokens.title"))}</h2><p class="muted">${escape(t("common.loading"))}</p></section>
@@ -115,7 +118,7 @@ ${viewer.role === "user" ? "" : `<p><a class="button" href="/admin/">${escape(t(
 /** The frame of the panel. `assets/admin.js` draws the rest, with the texts embedded here. */
 export function adminPage(frame: Frame, viewer: Viewer): Response {
   const { t } = frame;
-  const tabs = (["users", "schema", "apps", "audit"] as const)
+  const tabs = (["users", "apps", "audit"] as const)
     .map((tab) => `<a href="#${tab}" data-tab="${tab}">${escape(t(`nav.${tab}`))}</a>`).join("");
   return page({
     ...frame, viewer, title: t("admin.title"), scripts: ["/assets/admin.js"],

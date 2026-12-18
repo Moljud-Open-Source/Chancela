@@ -2,9 +2,9 @@
 
 Every system of an organization keeps its own list of users, its own idea of who is an administrator and its own way of signing people in. When someone joins, leaves or changes role, each system has to be updated by hand, and they drift apart.
 
-Chancela solves that with **one directory**. People are identified by e-mail and each has a set of **props**: a JSON whose format your administration defines (for example `role`, `department`, `backoffice.usertype`). Your other systems read and, when allowed, change those props through an API. Each system has its own credential and, for every prop, two separate permissions: *read* and *write*. Nothing is allowed by default.
+Chancela solves that with **one directory**. People are identified by e-mail, and every system learns from Chancela whether a person is an **administrator** of the organization. Beyond that, each system keeps its own **props** about people (for example `role`, `department`, `usertype`): the system defines their format through the API, and only that system reads and writes them, while administrators fill them in from one panel. Each system has its own credential, and writing, listing, creating and removing users are powers that are off until an administrator ticks them.
 
-Chancela can also **sign people in to those systems**: someone who signed in here is signed in to them too, whether they run on the same domain or on another one. A system that prefers its own sign-in keeps it and only asks "what are the props of this e-mail?".
+Chancela can also **sign people in to those systems**: someone who signed in here is signed in to them too, whether they run on the same domain or on another one. A system that prefers its own sign-in keeps it and only asks "who is this e-mail, and what do I know about them?".
 
 Chancela is white-label: your organization forks it, puts its brand on it and publishes it, and `npm run update` brings each new version of Chancela while keeping your brand. It runs on Cloudflare Workers (the free plan is enough) or on a Linux server, and the panel is in English, Portuguese and Spanish.
 
@@ -13,7 +13,7 @@ Chancela is white-label: your organization forks it, puts its brand on it and pu
 | You want to | Read |
 |---|---|
 | Install Chancela | [Setup](#setup), below |
-| Define the props, create users, register an app | [docs/panel.md](docs/panel.md) |
+| Create users, register an app, fill in its props | [docs/panel.md](docs/panel.md) |
 | Sign people in to an app, on the same domain as Chancela or on another one | [docs/signin.md](docs/signin.md) |
 | Call the API from an app | [docs/api.md](docs/api.md) |
 | Know what is protected and what is your responsibility | [SECURITY.md](SECURITY.md) |

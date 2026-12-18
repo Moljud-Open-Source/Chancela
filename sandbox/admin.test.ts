@@ -1,6 +1,6 @@
 import type { Tests } from "../deps/testing.ts";
-import { checkValue, parseDefinition, planProps, type KeyDef, type Schema } from "./schema.ts";
-import { basicSchema, makeApp, panel, ROOT, rootSession, scenario, signIn } from "./testkit.ts";
+import { checkValue, parseDefinition, planProps, propsOf, type KeyDef, type Schema } from "./schema.ts";
+import { api, BASIC_SCHEMA, makeApp, panel, ROOT, rootSession, scenario, signIn } from "./testkit.ts";
 
 export default function (tests: Tests) {
   const { test, assert } = tests;
@@ -31,38 +31,58 @@ export default function (tests: Tests) {
     assert.equal(parseDefinition("k", { type: "integer", allowed: ["1"] }), "invalid_allowed");
     assert.equal(parseDefinition("k", { type: "string", allowed: ["a"], default: "b" }), "invalid_default");
     assert.equal(parseDefinition("k", { type: "boolean", default: "yes" }), "invalid_default");
+    assert.equal(parseDefinition("k", { type: "boolean", required: true }), "required_needs_default", "a required key always has a value, so it needs one to start with");
+    assert.equal(typeof parseDefinition("k", { type: "boolean", required: true, default: false }), "object");
   });
 
-  test("props: unknown keys are refused, null removes, and the size is limited", () => {
-    const schema: Schema = new Map([key({ key: "role", type: "string", required: true }), key({ key: "bio", type: "string", maxLength: 4000 }), key({ key: "tags", type: "string[]" })].map((def) => [def.key, def]));
-    assert.equal(planProps(schema, { role: "user" }, { other: 1 }), { ok: false, code: "unknown_prop", key: "other" });
-    assert.equal(planProps(schema, { role: "user" }, { role: null }), { ok: false, code: "required_prop", key: "role" });
-    assert.equal(planProps(schema, {}, { bio: "x" }), { ok: false, code: "missing_required", key: "role" });
-    assert.equal(planProps(schema, { role: "user", bio: "x" }, { bio: null, role: "user" }), { ok: true, next: { role: "user" }, changes: { bio: { from: "x", to: null } } });
+  test("props: the defaults, with what was stored and still fits; unknown keys are refused, null removes, and the size is limited", () => {
+    const schema: Schema = new Map([
+      key({ key: "role", type: "string", required: true, default: "user", allowed: ["user", "administrator"] }),
+      key({ key: "bio", type: "string", maxLength: 4000 }), key({ key: "tags", type: "string[]" }), key({ key: "vip", type: "boolean", default: false }),
+    ].map((def) => [def.key, def]));
+    assert.equal(propsOf(schema, {}), { role: "user", vip: false }, "nothing written: every default");
+    assert.equal(propsOf(schema, { role: "administrator", bio: "x", vip: true, gone: 1 }), { role: "administrator", bio: "x", vip: true }, "a key no longer in the schema does not exist");
+    assert.equal(propsOf(schema, { role: "owner", vip: "yes" }), { role: "user", vip: false }, "a value that no longer fits falls back to the default");
+
+    const current = propsOf(schema, { bio: "x" });
+    assert.equal(planProps(schema, current, { other: 1 }), { ok: false, code: "unknown_prop", key: "other" });
+    assert.equal(planProps(schema, current, { role: null }), { ok: false, code: "required_prop", key: "role" });
+    assert.equal(planProps(schema, current, { bio: null, role: "user" }), { ok: true, next: { role: "user", vip: false }, changes: { bio: { from: "x", to: null } } });
+    assert.equal(planProps(schema, current, { vip: true }).ok && (planProps(schema, current, { vip: true }) as { changes: unknown }).changes, { vip: { from: false, to: true } });
     const big = Array.from({ length: 20 }, (_, index) => `${index}`.padEnd(3999, "x"));
-    assert.equal(planProps(schema, { role: "user" }, { tags: big }), { ok: false, code: "props_too_large" });
+    assert.equal(planProps(schema, current, { tags: big }), { ok: false, code: "props_too_large" });
   });
 
-  scenario(tests, "an administrator creates, edits, deactivates and deletes users", async (app, google) => {
+  scenario(tests, "an administrator creates, edits, deactivates and deletes users, with each app's props apart", async (app, google) => {
     const root = await rootSession(app, google);
-    await basicSchema(app, root);
+    const backoffice = await makeApp(app, root, "backoffice", BASIC_SCHEMA);
+    const billing = await makeApp(app, root, "billing", { type: "object", properties: { tier: { type: "string", enum: ["free", "pro"] } } });
+    const shown = async (email: string) => {
+      const found = await panel(app, root, "GET", `/api/admin/users/${email}`);
+      return { ...found.body, apps: Object.fromEntries(found.body.apps.map((item: any) => [item.name, item.props])) };
+    };
 
     assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "not-an-email" })).status, 422);
-    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { role: "owner" } })).body, { error: "invalid_value", key: "role", problem: "not_allowed" });
-    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { unknown: 1 } })).body.error, "unknown_prop");
-    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: " Ana@Example.org ", props: { "billing.plan": "pro" } })).status, 201);
+    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { [backoffice.id]: { role: "owner" } } })).body, { error: "invalid_value", app: "backoffice", key: "role", problem: "not_allowed" });
+    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { [backoffice.id]: { tier: "pro" } } })).body.error, "unknown_prop", "billing's key is not backoffice's");
+    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { app_nope: { tier: "pro" } } })).body.error, "app_not_found");
+    assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: " Ana@Example.org ", props: { [billing.id]: { tier: "pro" } } })).status, 201);
     assert.equal((await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org" })).body.error, "user_exists");
 
-    let ana = (await panel(app, root, "GET", "/api/admin/users/ana@example.org")).body;
+    let ana = await shown("ana@example.org");
     assert.equal([ana.email, ana.isAdmin, ana.active, ana.root], ["ana@example.org", false, true, null]);
-    assert.equal(ana.props, { role: "user", "billing.plan": "pro" }, "the required key got its default");
+    assert.equal(ana.apps, { backoffice: { role: "user" }, billing: { tier: "pro" } }, "each app's props, with the defaults where nothing was written");
+    assert.equal((await api(app, backoffice.credential, "GET", "/users/ana@example.org")).body.props, { role: "user" }, "the app sees only its own");
 
-    assert.equal((await panel(app, root, "PATCH", "/api/admin/users/ana@example.org", { props: { role: "administrator", "billing.plan": null } })).status, 200);
-    assert.equal((await panel(app, root, "PATCH", "/api/admin/users/ana@example.org", { props: { role: null } })).body.error, "required_prop");
+    assert.equal((await panel(app, root, "PATCH", "/api/admin/users/ana@example.org", { props: { [backoffice.id]: { role: "administrator", usertype: "clerk" }, [billing.id]: { tier: null } } })).status, 200);
+    assert.equal((await panel(app, root, "PATCH", "/api/admin/users/ana@example.org", { props: { [backoffice.id]: { role: null } } })).body, { error: "required_prop", app: "backoffice", key: "role" });
     await panel(app, root, "PATCH", "/api/admin/users/ana@example.org", { active: false });
-    ana = (await panel(app, root, "GET", "/api/admin/users/ana@example.org")).body;
-    assert.equal([ana.active, ana.props], [false, { role: "administrator" }], "deactivating keeps the props");
+    ana = await shown("ana@example.org");
+    assert.equal([ana.active, ana.apps], [false, { backoffice: { role: "administrator", usertype: "clerk" }, billing: {} }], "deactivating keeps the props");
     await panel(app, root, "PATCH", "/api/admin/users/ana@example.org", { active: true });
+
+    const log = (await panel(app, root, "GET", "/api/admin/audit?action=user.props_changed")).body.entries;
+    assert.equal(log[0].detail, { changes: { backoffice: { role: { from: "user", to: "administrator" }, usertype: { from: null, to: "clerk" } }, billing: { tier: { from: "pro", to: null } } } }, "the log says which app's props changed");
 
     await panel(app, root, "POST", "/api/admin/users", { email: "bob@example.org" });
     const found = (await panel(app, root, "GET", "/api/admin/users?q=BOB")).body;
@@ -71,6 +91,7 @@ export default function (tests: Tests) {
 
     assert.equal((await panel(app, root, "DELETE", "/api/admin/users/ana@example.org")).status, 200);
     assert.equal((await panel(app, root, "GET", "/api/admin/users/ana@example.org")).status, 404);
+    assert.equal((await api(app, backoffice.credential, "GET", "/users/ana@example.org")).status, 404);
   });
 
   scenario(tests, "the root cannot be deleted, deactivated or demoted; nobody removes themself", async (app, google) => {
@@ -87,63 +108,42 @@ export default function (tests: Tests) {
     assert.equal((await panel(app, admin, "DELETE", "/api/admin/users/admin@example.org")).body.error, "cannot_change_self");
     assert.equal((await panel(app, root, "GET", "/api/admin/users")).body.users.length, 2, "everybody is still there");
 
-    // An administrator has the same powers as the root over users, schema and apps.
-    assert.equal((await panel(app, admin, "POST", "/api/admin/schema", { key: "team", type: "string" })).status, 201);
-    assert.equal((await panel(app, admin, "POST", "/api/admin/apps", { name: "portal" })).status, 201);
+    // An administrator has the same powers as the root over users and apps.
+    const made = await panel(app, admin, "POST", "/api/admin/apps", { name: "portal" });
+    assert.equal(made.status, 201);
+    assert.equal((await panel(app, admin, "PUT", `/api/admin/apps/${made.body.id}/schema`, BASIC_SCHEMA)).status, 200);
     assert.equal((await panel(app, admin, "POST", "/api/admin/users", { email: "other@example.org", isAdmin: true })).status, 201);
   });
 
-  scenario(tests, "a new required key needs a default, which is written to every user", async (app, google) => {
+  scenario(tests, "an administrator can load an app's schema from a file, which replaces it as the app would", async (app, google) => {
     const root = await rootSession(app, google);
-    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org" });
-    assert.equal((await panel(app, root, "POST", "/api/admin/schema", { key: "role", type: "string", required: true })).body.error, "required_needs_default");
-    const made = await panel(app, root, "POST", "/api/admin/schema", { key: "role", type: "string", required: true, default: "user" });
-    assert.equal([made.status, made.body.filled], [201, 2]);
-    assert.equal((await panel(app, root, "GET", "/api/admin/users/ana@example.org")).body.props, { role: "user" });
-    assert.equal((await panel(app, root, "GET", `/api/admin/users/${ROOT}`)).body.props, { role: "user" });
-    assert.equal((await panel(app, root, "POST", "/api/admin/schema", { key: "role", type: "string" })).body.error, "key_exists");
+    const portal = await makeApp(app, root, "portal", BASIC_SCHEMA);
+    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { [portal.id]: { usertype: "clerk", plan: "gold" } } });
+    const path = `/api/admin/apps/${portal.id}/schema`;
+
+    const exported = await app.fetch(path, { headers: { Cookie: root } });
+    assert.equal(exported.headers.get("Content-Type"), "application/schema+json; charset=utf-8");
+    assert(exported.headers.get("Content-Disposition")?.includes('filename="portal-schema.json"'));
+    const file = JSON.parse(await exported.text());
+    assert.equal([file.title, Object.keys(file.properties), file.required], ["portal props", ["role", "usertype", "plan"], ["role"]]);
+
+    delete file.properties.plan;
+    file.properties.usertype.enum = ["manager"];
+    file.properties.team = { type: "string", default: "none" };
+    const replaced = await panel(app, root, "PUT", path, file);
+    assert.equal(replaced.body, { ok: true, keys: 3, created: ["team"], updated: ["usertype"], unchanged: ["role"], removed: ["plan"], dropped: 1 });
+    assert.equal((await api(app, portal.credential, "GET", "/users/ana@example.org")).body.props, { role: "user", team: "none" }, "plan is gone, clerk no longer fits, team is at its default");
+    assert.equal((await panel(app, root, "GET", "/api/admin/apps")).body.apps[0].schema.map((def: KeyDef) => def.key), ["role", "usertype", "team"], "in the order of the file");
+
+    assert.equal((await panel(app, root, "PUT", path, { properties: { x: { type: "string", pattern: "a" } } })).body, { error: "unsupported_keyword", key: "x", keyword: "pattern" });
+    assert.equal((await panel(app, root, "PUT", path, [])).body.error, "invalid_file");
+    assert.equal((await panel(app, root, "PUT", "/api/admin/apps/app_nope/schema", file)).status, 404);
+    const audit = (await panel(app, root, "GET", "/api/admin/audit?action=app.schema_replaced")).body.entries;
+    assert.equal([audit[0].actorType, audit[0].actor, audit[0].target, audit[0].detail.removed], ["admin", ROOT, "portal", ["plan"]]);
   });
 
-  scenario(tests, "a schema change is refused while a user would become invalid", async (app, google) => {
+  scenario(tests, "an app starts with nothing granted and no schema, and its credential is shown only once", async (app, google) => {
     const root = await rootSession(app, google);
-    await panel(app, root, "POST", "/api/admin/schema", { key: "level", type: "string" });
-    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { level: "gold" } });
-    await panel(app, root, "POST", "/api/admin/users", { email: "bob@example.org", props: { level: "silver" } });
-    await panel(app, root, "POST", "/api/admin/users", { email: "cid@example.org" });
-
-    const narrowed = await panel(app, root, "PUT", "/api/admin/schema/level", { type: "string", allowed: ["gold"] });
-    assert.equal([narrowed.status, narrowed.body], [409, { error: "users_would_be_invalid", count: 1, emails: ["bob@example.org"] }]);
-    assert.equal((await panel(app, root, "PUT", "/api/admin/schema/level", { type: "integer" })).body.count, 2, "changing the type");
-    assert.equal((await panel(app, root, "PUT", "/api/admin/schema/level", { type: "string", required: true })).body, { error: "required_needs_default", count: 2 });
-    assert.equal((await panel(app, root, "GET", "/api/admin/schema")).body.keys[0].allowed, null, "nothing was changed");
-
-    const preview = await panel(app, root, "PUT", "/api/admin/schema/level?dryRun=1", { type: "string", required: true, default: "bronze" });
-    assert.equal(preview.body, { ok: true, filled: 2 }, "the panel can ask first who would be affected");
-    assert.equal((await panel(app, root, "GET", "/api/admin/users/cid@example.org")).body.props, {}, "a dry run writes nothing");
-
-    await panel(app, root, "PATCH", "/api/admin/users/bob@example.org", { props: { level: "gold" } });
-    assert.equal((await panel(app, root, "PUT", "/api/admin/schema/level", { type: "string", allowed: ["gold", "bronze"], required: true, default: "bronze" })).status, 200);
-    assert.equal((await panel(app, root, "GET", "/api/admin/users/cid@example.org")).body.props, { level: "bronze" });
-    assert.equal((await panel(app, root, "PUT", "/api/admin/schema/missing", { type: "string" })).status, 404);
-  });
-
-  scenario(tests, "removing a key erases its values and the apps' permissions on it", async (app, google) => {
-    const root = await rootSession(app, google);
-    await basicSchema(app, root);
-    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { "billing.plan": "pro" } });
-    const backoffice = await makeApp(app, root, "backoffice", { "billing.plan": { read: true }, role: { read: true } });
-
-    assert.equal((await panel(app, root, "GET", "/api/admin/schema/billing.plan/impact")).body, { exists: true, users: 1, apps: 1 });
-    assert.equal((await panel(app, root, "DELETE", "/api/admin/schema/billing.plan")).status, 200);
-    assert.equal((await panel(app, root, "GET", "/api/admin/users/ana@example.org")).body.props, { role: "user" });
-    const [listed] = (await panel(app, root, "GET", "/api/admin/apps")).body.apps;
-    assert.equal([listed.id, listed.permissions], [backoffice.id, { role: { read: true, write: false } }]);
-    assert.equal((await panel(app, root, "DELETE", "/api/admin/schema/billing.plan")).status, 404);
-  });
-
-  scenario(tests, "an app starts with nothing allowed, and its credential is shown only once", async (app, google) => {
-    const root = await rootSession(app, google);
-    await basicSchema(app, root);
     const created = await panel(app, root, "POST", "/api/admin/apps", { name: "backoffice" });
     assert(/^chk_[A-Za-z0-9_-]{43}$/.test(created.body.credential), "a long random credential");
     assert.equal((await panel(app, root, "POST", "/api/admin/apps", { name: "backoffice" })).body.error, "app_exists");
@@ -151,18 +151,20 @@ export default function (tests: Tests) {
 
     const listing = await panel(app, root, "GET", "/api/admin/apps");
     const [listed] = listing.body.apps;
-    assert.equal(listed.powers, { list: false, create: false, deactivate: false, delete: false }, "the four powers come unticked");
-    assert.equal(listed.permissions, {}, "no prop is readable or writable");
+    assert.equal(listed.powers, { list: false, create: false, deactivate: false, delete: false, write: false }, "the five powers come unticked");
+    assert.equal(listed.schema, [], "no prop yet");
     assert.equal(listed.keyPrefix, created.body.credential.slice(0, 10));
     assert(!JSON.stringify(listing.body).includes(created.body.credential), "the credential is never shown again");
 
-    assert.equal((await panel(app, root, "PATCH", `/api/admin/apps/${listed.id}`, { permissions: { nope: { read: true } } })).body.error, "unknown_prop");
-    await panel(app, root, "PATCH", `/api/admin/apps/${listed.id}`, { permissions: { role: { read: true }, "backoffice.usertype": { read: true, write: true }, "billing.plan": {} }, powers: { list: true } });
+    await panel(app, root, "PATCH", `/api/admin/apps/${listed.id}`, { powers: { list: true, write: true } });
+    await api(app, created.body.credential, "PUT", "/schema", BASIC_SCHEMA);
     const [changed] = (await panel(app, root, "GET", "/api/admin/apps")).body.apps;
-    assert.equal(changed.permissions, { role: { read: true, write: false }, "backoffice.usertype": { read: true, write: true } });
-    assert.equal(changed.powers, { list: true, create: false, deactivate: false, delete: false });
+    assert.equal(changed.powers, { list: true, create: false, deactivate: false, delete: false, write: true });
+    assert.equal(changed.schema.map((def: KeyDef) => [def.key, def.type, def.required, def.default]), [["role", "string", true, "user"], ["usertype", "string", false, null], ["plan", "string", false, null]]);
 
+    await panel(app, root, "POST", "/api/admin/users", { email: "ana@example.org", props: { [listed.id]: { usertype: "clerk" } } });
     assert.equal((await panel(app, root, "DELETE", `/api/admin/apps/${listed.id}`)).status, 200);
     assert.equal((await panel(app, root, "GET", "/api/admin/apps")).body.apps, []);
+    assert.equal((await panel(app, root, "GET", "/api/admin/users/ana@example.org")).body.apps, [], "the app's props went with it");
   });
 }

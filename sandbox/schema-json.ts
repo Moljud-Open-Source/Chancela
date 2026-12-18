@@ -1,20 +1,19 @@
-import { MAX_ITEMS, MAX_PROPS_SIZE, MAX_TEXT, parseDefinition, type DefinitionError, type KeyDef, type Schema } from "./schema.ts";
+import { MAX_ITEMS, MAX_KEYS, MAX_PROPS_SIZE, MAX_TEXT, parseDefinition, type DefinitionError, type KeyDef, type Schema } from "./schema.ts";
 import { isObject } from "./security.ts";
 
-// The schema as a JSON Schema (draft 2020-12) document: the specification of
-// the props of one user, which any JSON Schema validator understands. The
-// panel exports it and imports it back. Only what Chancela can enforce is
-// written, and an import refuses anything else rather than ignore it: a rule
-// in the file that Chancela would not apply is worse than an error.
+// An app's schema as a JSON Schema (draft 2020-12) document: the specification
+// of the props that app keeps about one person, which any JSON Schema
+// validator understands. The app sends it to define its schema (and reads it
+// back the same way); the panel exports it and can load it too. Only what
+// Chancela can enforce is written, and a document is refused for anything
+// else rather than ignored: a rule in the file that Chancela would not apply
+// is worse than an error.
 
 export const JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 /** Chancela's own annotation: whether the person sees the prop on their profile. Validators ignore it. */
 export const SELF_VISIBLE = "x-chancela-selfVisible";
-/** The most keys one import may carry. */
-export const MAX_IMPORT_KEYS = 500;
-
-/** The document that describes the props object of one user. */
-export function toJsonSchema(schema: Schema): Record<string, unknown> {
+/** The document that describes the props object of one person, for the app named in `title`. */
+export function toJsonSchema(schema: Schema, title = "Chancela props"): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   for (const def of schema.values()) {
     const text = { type: "string", ...(def.allowed ? { enum: def.allowed } : {}), maxLength: def.maxLength ?? MAX_TEXT };
@@ -27,8 +26,8 @@ export function toJsonSchema(schema: Schema): Record<string, unknown> {
   }
   return {
     $schema: JSON_SCHEMA_DIALECT,
-    title: "Chancela props",
-    description: `The props of one user. The dots in the names only group the props of one system: nothing is nested. All the props of one user, as JSON, fit in ${MAX_PROPS_SIZE} characters.`,
+    title,
+    description: `The props this app keeps about one person. The dots in the names only group related props: nothing is nested. All the props of one person, as JSON, fit in ${MAX_PROPS_SIZE} characters.`,
     type: "object",
     properties,
     required: [...schema.values()].filter((def) => def.required).map((def) => def.key),
@@ -46,7 +45,7 @@ const TOP_KEYWORDS = new Set(["$schema", "$id", "title", "description", "type", 
 const KEY_KEYWORDS = new Set(["type", "description", "default", "enum", "maxLength", "items", "maxItems", SELF_VISIBLE]);
 const TEXT_KEYWORDS = new Set(["type", "enum", "maxLength"]);
 
-/** Reads a document made by `toJsonSchema` (or written by hand in the same form) into key definitions, in order. */
+/** Reads a document made by `toJsonSchema` (or written by hand in the same form) into key definitions, in order. An empty `properties` is a schema with no keys. */
 export function fromJsonSchema(doc: unknown): KeyDef[] | ImportError {
   if (!isObject(doc) || !isObject(doc.properties)) return { code: "invalid_file" };
   for (const keyword of Object.keys(doc)) if (!TOP_KEYWORDS.has(keyword)) return { code: "unsupported_keyword", keyword };
@@ -54,7 +53,7 @@ export function fromJsonSchema(doc: unknown): KeyDef[] | ImportError {
   if (doc.additionalProperties !== undefined && doc.additionalProperties !== false) return { code: "unsupported_keyword", keyword: "additionalProperties" };
 
   const entries = Object.entries(doc.properties);
-  if (entries.length > MAX_IMPORT_KEYS) return { code: "too_many_keys" };
+  if (entries.length > MAX_KEYS) return { code: "too_many_keys" };
   const required = doc.required ?? [];
   if (!Array.isArray(required)) return { code: "invalid_required" };
   for (const name of required) {

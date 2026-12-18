@@ -16,6 +16,7 @@ const MIGRATIONS = [
     updated_at INTEGER NOT NULL
   )`,
   // One row per key, so two apps writing different keys never overwrite each other.
+  // (Replaced further down by `app_user_props`, one table per the same idea, with the app.)
   `CREATE TABLE user_props (
     email TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -124,6 +125,44 @@ const MIGRATIONS = [
     last_used_at INTEGER
   )`,
   "CREATE INDEX api_tokens_by_email ON api_tokens (email)",
+  // The schema became each app's own: an app defines the props it keeps about
+  // people (through the API, with its credential) and only it sees them. The
+  // one shared schema and the permissions per key are gone. What an app could
+  // already read or write is carried into its own schema, so nothing it saw
+  // disappears on the update; the rest of the old props is erased with the old
+  // tables. An app that could write some key keeps the power to write its props.
+  `CREATE TABLE app_schema_keys (
+    app_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    type TEXT NOT NULL,
+    required INTEGER NOT NULL DEFAULT 0,
+    default_value TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    self_visible INTEGER NOT NULL DEFAULT 0,
+    allowed TEXT,
+    max_length INTEGER,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (app_id, key)
+  )`,
+  `CREATE TABLE app_user_props (
+    app_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (app_id, email, key)
+  )`,
+  "CREATE INDEX app_user_props_by_email ON app_user_props (email)",
+  "ALTER TABLE apps ADD COLUMN can_write INTEGER NOT NULL DEFAULT 0",
+  `INSERT INTO app_schema_keys (app_id, key, type, required, default_value, description, self_visible, allowed, max_length, position)
+    SELECT p.app_id, k.key, k.type, k.required, k.default_value, k.description, k.self_visible, k.allowed, k.max_length, k.position
+    FROM app_permissions p JOIN schema_keys k ON k.key = p.key WHERE p.can_read = 1 OR p.can_write = 1`,
+  `INSERT OR IGNORE INTO app_user_props (app_id, email, key, value)
+    SELECT p.app_id, v.email, v.key, v.value
+    FROM app_permissions p JOIN user_props v ON v.key = p.key WHERE p.can_read = 1 OR p.can_write = 1`,
+  "UPDATE apps SET can_write = 1 WHERE id IN (SELECT app_id FROM app_permissions WHERE can_write = 1)",
+  "DROP TABLE app_permissions",
+  "DROP TABLE user_props",
+  "DROP TABLE schema_keys",
 ];
 
 /** The one database of Chancela. */

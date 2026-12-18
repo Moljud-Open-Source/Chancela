@@ -2,8 +2,11 @@ import type { Database } from "../deps/databases.ts";
 import type { Statement } from "./db.ts";
 import { isObject } from "./security.ts";
 
-// The schema of the props: which keys exist, their type and their rules. The
-// administration edits it in the panel; it lives in the `schema_keys` table.
+// The schema of an app's props: which keys the app keeps about each person,
+// their type and their rules. Each app has its own, which it defines itself
+// through the API (or an administrator loads for it in the panel), and its
+// props concern that app alone. It lives in the `app_schema_keys` table; the
+// values, in `app_user_props`.
 
 export const PROP_TYPES = ["string", "integer", "number", "boolean", "string[]"] as const;
 export type PropType = (typeof PROP_TYPES)[number];
@@ -11,8 +14,9 @@ export type PropType = (typeof PROP_TYPES)[number];
 export type KeyDef = {
   key: string;
   type: PropType;
+  /** A required key always has a value: its default, until something else is written. It cannot be removed from a user. */
   required: boolean;
-  /** `null` means "no default". */
+  /** `null` means "no default". The value a person has while nothing was written for them. */
   default: unknown;
   description: string;
   /** Whether the person sees this prop on their own profile page. */
@@ -25,12 +29,14 @@ export type KeyDef = {
 
 export type Schema = Map<string, KeyDef>;
 
-/** A dot is only part of the name (a convention to group the props of one system): it nests nothing. */
+/** A dot is only part of the name (a convention to group related props): it nests nothing. */
 const KEY_NAME = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/;
 export const MAX_TEXT = 4000;
 export const MAX_ITEMS = 200;
-/** All the props of one user, as JSON, must fit in this many characters. */
+/** All the props one app keeps about one user, as JSON, must fit in this many characters. */
 export const MAX_PROPS_SIZE = 64_000;
+/** The most keys one app's schema may have. */
+export const MAX_KEYS = 500;
 
 type Row = {
   key: string; type: string; required: number; default_value: string | null; description: string;
@@ -48,14 +54,30 @@ function fromRow(row: Row): KeyDef {
   };
 }
 
-export const schemaStatement: Statement = [`SELECT ${COLUMNS} FROM schema_keys ORDER BY position, key`];
+/** The schema of one app, in the order the app gave its keys. */
+export const schemaStatement = (appId: string): Statement =>
+  [`SELECT ${COLUMNS} FROM app_schema_keys WHERE app_id = ? ORDER BY position, key`, appId];
+
+/** The schemas of every app at once; the rows carry `app_id`. */
+export const allSchemasStatement: Statement = [`SELECT app_id, ${COLUMNS} FROM app_schema_keys ORDER BY app_id, position, key`];
 
 export function schemaFromRows(rows: unknown[]): Schema {
   return new Map((rows as Row[]).map((row) => [row.key, fromRow(row)]));
 }
 
-export async function loadSchema(db: Database): Promise<Schema> {
-  return schemaFromRows(await db.query(...schemaStatement));
+/** The rows of `allSchemasStatement`, split by app. */
+export function schemasByApp(rows: unknown[]): Map<string, Schema> {
+  const schemas = new Map<string, Schema>();
+  for (const row of rows as (Row & { app_id: string })[]) {
+    const schema = schemas.get(row.app_id) ?? new Map<string, KeyDef>();
+    schema.set(row.key, fromRow(row));
+    schemas.set(row.app_id, schema);
+  }
+  return schemas;
+}
+
+export async function loadSchema(db: Database, appId: string): Promise<Schema> {
+  return schemaFromRows(await db.query(...schemaStatement(appId)));
 }
 
 export type ValueProblem = "wrong_type" | "not_allowed" | "too_long";
@@ -88,7 +110,7 @@ export type DefinitionError =
   | "invalid_key_name" | "invalid_type" | "invalid_allowed" | "invalid_max_length"
   | "invalid_default" | "invalid_description" | "required_needs_default";
 
-/** Reads a key definition sent by the panel. A string result is the code of what is wrong with it. */
+/** Reads a key definition. A string result is the code of what is wrong with it. */
 export function parseDefinition(key: unknown, input: Record<string, unknown>): KeyDef | DefinitionError {
   if (typeof key !== "string" || key.length > 64 || !KEY_NAME.test(key)) return "invalid_key_name";
   const type = input.type as PropType;
@@ -119,163 +141,90 @@ export function parseDefinition(key: unknown, input: Record<string, unknown>): K
     description, selfVisible: input.selfVisible === true, allowed, maxLength,
   };
   if (def.default !== null && checkValue(def, def.default) !== null) return "invalid_default";
+  // A required key is one that always has a value, so it needs one to start with.
+  if (def.required && def.default === null) return "required_needs_default";
   return def;
 }
 
-function writeParams(def: KeyDef) {
-  return [
-    def.type, def.required, def.default === null ? null : JSON.stringify(def.default), def.description,
-    def.selfVisible, def.allowed === null ? null : JSON.stringify(def.allowed), def.maxLength,
-  ] as const;
-}
-
-const insertStatement = (def: KeyDef, position: number): Statement =>
-  [`INSERT INTO schema_keys (key, type, required, default_value, description, self_visible, allowed, max_length, position)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, def.key, ...writeParams(def), position];
-
-const updateStatement = (def: KeyDef): Statement =>
-  [`UPDATE schema_keys SET type = ?, required = ?, default_value = ?, description = ?, self_visible = ?, allowed = ?, max_length = ?
-    WHERE key = ?`, ...writeParams(def), def.key];
-
-/** Writes the default of a required key to every user that has no value for it. */
-const fillStatement = (def: KeyDef): Statement =>
-  ["INSERT OR IGNORE INTO user_props (email, key, value) SELECT email, ?, ? FROM users", def.key, JSON.stringify(def.default)];
-
-/** The e-mails, in order, whose stored value would no longer fit `def`. */
-const invalidEmails = (def: KeyDef, values: Record<string, unknown>[]) =>
-  values.filter((row) => checkValue(def, JSON.parse(row.value as string)) !== null).map((row) => row.email as string);
-
-export type SchemaChange =
-  | { ok: true; filled: number }
-  | { ok: false; code: "key_exists" | "key_not_found" | "required_needs_default" | "users_would_be_invalid"; count?: number; emails?: string[] };
-
-/**
- * Adds a key. A required key needs a default, which is written to every
- * existing user in the same transaction, so nobody is left invalid.
- */
-export async function createKey(db: Database, def: KeyDef, audit: Statement): Promise<SchemaChange> {
-  if (def.required && def.default === null) return { ok: false, code: "required_needs_default" };
-  const [existing, [{ position }], [{ users }]] = await db.batch([
-    ["SELECT key FROM schema_keys WHERE key = ?", def.key],
-    ["SELECT COALESCE(MAX(position), 0) + 1 AS position FROM schema_keys"],
-    ["SELECT COUNT(*) AS users FROM users"],
-  ]);
-  if (existing.length > 0) return { ok: false, code: "key_exists" };
-
-  const statements: Statement[] = [insertStatement(def, position as number)];
-  if (def.required) statements.push(fillStatement(def));
-  await db.batch([...statements, audit]);
-  return { ok: true, filled: def.required ? (users as number) : 0 };
-}
-
-/**
- * Changes a key. Refused while a stored value would no longer fit (the answer
- * says how many users and names the first ones). With `dryRun` nothing is
- * written: the answer only says what would happen.
- */
-export async function updateKey(db: Database, def: KeyDef, audit: Statement, dryRun = false): Promise<SchemaChange> {
-  const [existing, values, [{ users }]] = await db.batch([
-    ["SELECT key FROM schema_keys WHERE key = ?", def.key],
-    ["SELECT email, value FROM user_props WHERE key = ? ORDER BY email", def.key],
-    ["SELECT COUNT(*) AS users FROM users"],
-  ]);
-  if (existing.length === 0) return { ok: false, code: "key_not_found" };
-
-  const invalid = invalidEmails(def, values);
-  if (invalid.length > 0) return { ok: false, code: "users_would_be_invalid", count: invalid.length, emails: invalid.slice(0, 20) };
-
-  const missing = def.required ? (users as number) - values.length : 0;
-  if (missing > 0 && def.default === null) return { ok: false, code: "required_needs_default", count: missing };
-  if (dryRun) return { ok: true, filled: missing };
-
-  const statements: Statement[] = [updateStatement(def)];
-  if (missing > 0) statements.push(fillStatement(def));
-  await db.batch([...statements, audit]);
-  return { ok: true, filled: missing };
-}
-
 /** Whether two definitions say exactly the same thing. */
-const sameDefinition = (a: KeyDef, b: KeyDef) =>
+export const sameDefinition = (a: KeyDef, b: KeyDef) =>
   a.type === b.type && a.required === b.required && JSON.stringify(a.default) === JSON.stringify(b.default) &&
   a.description === b.description && a.selfVisible === b.selfVisible &&
   JSON.stringify(a.allowed) === JSON.stringify(b.allowed) && a.maxLength === b.maxLength;
 
-export type ImportResult =
-  | { ok: true; created: string[]; updated: string[]; unchanged: string[]; absent: string[]; filled: number }
-  | { ok: false; code: "required_needs_default" | "users_would_be_invalid"; key: string; count?: number; emails?: string[] };
+const writeParams = (def: KeyDef) => [
+  def.type, def.required, def.default === null ? null : JSON.stringify(def.default), def.description,
+  def.selfVisible, def.allowed === null ? null : JSON.stringify(def.allowed), def.maxLength,
+] as const;
+
+const upsertStatement = (appId: string, def: KeyDef, position: number): Statement =>
+  [`INSERT INTO app_schema_keys (app_id, key, type, required, default_value, description, self_visible, allowed, max_length, position)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (app_id, key) DO UPDATE SET type = excluded.type, required = excluded.required, default_value = excluded.default_value,
+    description = excluded.description, self_visible = excluded.self_visible, allowed = excluded.allowed, max_length = excluded.max_length, position = excluded.position`,
+  appId, def.key, ...writeParams(def), position];
+
+export type ReplaceResult = {
+  created: string[]; updated: string[]; unchanged: string[];
+  /** Keys that were in the schema and not in the new one: gone, with every value stored under them. */
+  removed: string[];
+  /** Stored values that no longer fit their key and were erased: the person is back to the default. */
+  dropped: number;
+};
 
 /**
- * Brings the schema in line with `defs`, all or nothing: creates the keys that
- * do not exist (after the others, in the order given) and changes the ones
- * that differ, with the same rules as `createKey` and `updateKey`. A key that
- * is not in `defs` is left as it is and only reported in `absent`: removing a
- * key erases data, so it is never a side effect of an import. With `dryRun`
- * nothing is written.
+ * Makes `defs` the whole schema of the app, in that order. Keys that are not
+ * in `defs` are removed, with their values; a stored value that no longer
+ * fits its key is erased, so the person falls back to the key's default (or
+ * to nothing). Nothing is ever refused for the sake of a stored value: the
+ * app owns these props and decides their rules. All in one transaction.
  */
-export async function importSchema(
-  db: Database, defs: KeyDef[], audit: (def: KeyDef, created: boolean) => Statement, dryRun = false,
-): Promise<ImportResult> {
-  const [rows, [{ users }], [{ position }], ...values] = await db.batch([
-    schemaStatement,
-    ["SELECT COUNT(*) AS users FROM users"],
-    ["SELECT COALESCE(MAX(position), 0) + 1 AS position FROM schema_keys"],
-    ...defs.map((def): Statement => ["SELECT email, value FROM user_props WHERE key = ? ORDER BY email", def.key]),
+export async function replaceSchema(db: Database, appId: string, defs: KeyDef[], audit: (result: ReplaceResult) => Statement): Promise<ReplaceResult> {
+  const [rows, ...values] = await db.batch([
+    schemaStatement(appId),
+    ...defs.map((def): Statement => ["SELECT email, value FROM app_user_props WHERE app_id = ? AND key = ?", appId, def.key]),
   ]);
   const current = schemaFromRows(rows);
-  const result = { ok: true as const, created: [] as string[], updated: [] as string[], unchanged: [] as string[], absent: [] as string[], filled: 0 };
+  const result: ReplaceResult = { created: [], updated: [], unchanged: [], removed: [], dropped: 0 };
   const statements: Statement[] = [];
-  let next = position as number;
 
   for (const [index, def] of defs.entries()) {
     const existing = current.get(def.key);
     if (existing && sameDefinition(existing, def)) {
+      // The place in the order may still have changed.
+      statements.push(["UPDATE app_schema_keys SET position = ? WHERE app_id = ? AND key = ?", index + 1, appId, def.key]);
       result.unchanged.push(def.key);
       continue;
     }
-    const invalid = invalidEmails(def, values[index]);
-    if (invalid.length > 0) return { ok: false, code: "users_would_be_invalid", key: def.key, count: invalid.length, emails: invalid.slice(0, 20) };
-    const missing = def.required ? (users as number) - values[index].length : 0;
-    if (def.required && def.default === null && (missing > 0 || !existing)) {
-      return { ok: false, code: "required_needs_default", key: def.key, ...(missing > 0 ? { count: missing } : {}) };
-    }
-    statements.push(existing ? updateStatement(def) : insertStatement(def, next++));
-    if (missing > 0) statements.push(fillStatement(def));
-    statements.push(audit(def, !existing));
+    statements.push(upsertStatement(appId, def, index + 1));
     (existing ? result.updated : result.created).push(def.key);
-    result.filled += missing;
+    for (const row of values[index] as { email: string; value: string }[]) {
+      if (checkValue(def, JSON.parse(row.value)) === null) continue;
+      statements.push(["DELETE FROM app_user_props WHERE app_id = ? AND email = ? AND key = ?", appId, row.email, def.key]);
+      result.dropped++;
+    }
   }
   const given = new Set(defs.map((def) => def.key));
-  result.absent = [...current.keys()].filter((key) => !given.has(key));
-  if (!dryRun && statements.length > 0) await db.batch(statements);
+  for (const key of current.keys()) {
+    if (given.has(key)) continue;
+    result.removed.push(key);
+    statements.push(
+      ["DELETE FROM app_user_props WHERE app_id = ? AND key = ?", appId, key],
+      ["DELETE FROM app_schema_keys WHERE app_id = ? AND key = ?", appId, key],
+    );
+  }
+  await db.batch([...statements, audit(result)]);
   return result;
 }
 
-/** How many users hold a value of this key and how many apps have a permission on it. */
-export async function keyImpact(db: Database, key: string): Promise<{ exists: boolean; users: number; apps: number }> {
-  const [existing, [{ users }], [{ apps }]] = await db.batch([
-    ["SELECT key FROM schema_keys WHERE key = ?", key],
-    ["SELECT COUNT(*) AS users FROM user_props WHERE key = ?", key],
-    ["SELECT COUNT(*) AS apps FROM app_permissions WHERE key = ?", key],
-  ]);
-  return { exists: existing.length > 0, users: users as number, apps: apps as number };
-}
-
-/** Removes the key, its value from every user and every app permission on it. */
-export async function deleteKey(db: Database, key: string, audit: Statement): Promise<void> {
-  await db.batch([
-    ["DELETE FROM user_props WHERE key = ?", key],
-    ["DELETE FROM app_permissions WHERE key = ?", key],
-    ["DELETE FROM schema_keys WHERE key = ?", key],
-    audit,
-  ]);
-}
-
-export type PropsError = { ok: false; code: "unknown_prop" | "invalid_value" | "required_prop" | "missing_required" | "props_too_large"; key?: string; problem?: ValueProblem };
+export type PropsError = { ok: false; code: "unknown_prop" | "invalid_value" | "required_prop" | "props_too_large"; key?: string; problem?: ValueProblem };
 export type PropsPlan = { ok: true; next: Record<string, unknown>; changes: Record<string, { from: unknown; to: unknown }> };
 
 /**
- * Applies `changes` (key → new value, `null` removes the key) to `current`
- * and checks the result against the schema. Nothing is written here.
+ * Applies `changes` (key → new value, `null` removes the key) to `current`,
+ * the props as `propsOf` gives them, and checks the result against the
+ * schema. Nothing is written here. Removing a required key is refused:
+ * setting it back to its default is a change like any other.
  */
 export function planProps(schema: Schema, current: Record<string, unknown>, changes: unknown): PropsPlan | PropsError {
   if (!isObject(changes)) return { ok: false, code: "invalid_value" };
@@ -295,25 +244,42 @@ export function planProps(schema: Schema, current: Record<string, unknown>, chan
     if (JSON.stringify(next[key]) !== JSON.stringify(value)) changed[key] = { from: next[key] ?? null, to: value };
     next[key] = value;
   }
-  for (const def of schema.values()) {
-    if (def.required && !(def.key in next)) return { ok: false, code: "missing_required", key: def.key };
-  }
   if (JSON.stringify(next).length > MAX_PROPS_SIZE) return { ok: false, code: "props_too_large" };
   return { ok: true, next, changes: changed };
 }
 
-/** The props a new user starts with: the default of every key that has one. */
+/** The props a person has while nothing was written for them: the default of every key that has one. */
 export function defaultProps(schema: Schema): Record<string, unknown> {
   const props: Record<string, unknown> = {};
   for (const def of schema.values()) if (def.default !== null) props[def.key] = def.default;
   return props;
 }
 
-/** The statements that store a plan made by `planProps`: one row per key that changed. */
-export function propsStatements(email: string, plan: PropsPlan): Statement[] {
+/**
+ * The props of one person under one schema, as the app sees them: the
+ * defaults, with the stored values that fit their key written over them. A
+ * value under a key the schema no longer has, or that no longer fits it, does
+ * not exist: "permission 0" wherever nothing valid was written.
+ */
+export function propsOf(schema: Schema, stored: Record<string, unknown>): Record<string, unknown> {
+  const props = defaultProps(schema);
+  for (const [key, value] of Object.entries(stored)) {
+    const def = schema.get(key);
+    if (def && checkValue(def, value) === null) props[key] = value;
+  }
+  return props;
+}
+
+/**
+ * The statements that store a plan made by `planProps` for one app: one row
+ * per key that changed. A key set to its default is still stored as written,
+ * so it keeps that value if the default changes later.
+ */
+export function propsStatements(appId: string, email: string, plan: PropsPlan): Statement[] {
   return Object.entries(plan.changes).map(([key, { to }]): Statement =>
     to === null
-      ? ["DELETE FROM user_props WHERE email = ? AND key = ?", email, key]
-      : ["INSERT INTO user_props (email, key, value) VALUES (?, ?, ?) ON CONFLICT (email, key) DO UPDATE SET value = excluded.value", email, key, JSON.stringify(to)],
+      ? ["DELETE FROM app_user_props WHERE app_id = ? AND email = ? AND key = ?", appId, email, key]
+      : [`INSERT INTO app_user_props (app_id, email, key, value) VALUES (?, ?, ?, ?)
+          ON CONFLICT (app_id, email, key) DO UPDATE SET value = excluded.value`, appId, email, key, JSON.stringify(to)],
   );
 }
