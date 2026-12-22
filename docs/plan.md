@@ -8,7 +8,7 @@
 
 O Chancela é um **hub de usuários de uma organização**: um cadastro central de pessoas (identificadas pelo e-mail), cada uma com um conjunto de **props** (um JSON com formato definido pela administração). Os outros sistemas da organização consultam e, quando autorizados, alteram esses props por uma **API**, cada um com sua própria credencial e suas próprias permissões por chave.
 
-É um template white-label, como o [Gatefold](https://github.com/NEWMOLJUD/Gatefold): cada organização cria o seu repositório a partir dele, troca a marca e publica. É construído sobre o Redoma (funciona em Cloudflare Workers e em Linux; essa parte é do Redoma e fica fora deste plano).
+É um template white-label, como o [Gatefold](https://github.com/moljud-archived/Gatefold): cada organização cria o seu repositório a partir dele, troca a marca e publica. É construído sobre o Redoma (funciona em Cloudflare Workers e em Linux; essa parte é do Redoma e fica fora deste plano).
 
 O Chancela é um diretório e, desde a segunda versão, também **faz login para os outros apps** (seção 3.9): quem entrou aqui está dentro deles também. Um app que prefira o próprio login continua podendo só perguntar "quais são os props deste e-mail?".
 
