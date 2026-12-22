@@ -6,7 +6,7 @@ Chancela solves that with **one directory**. People are identified by e-mail, an
 
 Chancela can also **sign people in to those systems**: someone who signed in here is signed in to them too, whether they run on the same domain or on another one. A system that prefers its own sign-in keeps it and only asks "who is this e-mail, and what do I know about them?".
 
-Chancela is white-label: your organization forks it, puts its brand on it and publishes it, and `npm run update` brings each new version of Chancela while keeping your brand. It runs on Cloudflare Workers (the free plan is enough) or on a Linux server, and the panel is in English, Portuguese and Spanish.
+Chancela is white-label: your organization forks it, puts its brand on it and publishes it, and `node sync/chancela.ts` brings each new version of Chancela while keeping your brand. It runs on Cloudflare Workers (the free plan is enough) or on a Linux server, and the panel is in English, Portuguese and Spanish.
 
 ## Documentation
 
@@ -85,39 +85,39 @@ npm run dev
 New versions of Chancela are published in [its repository](https://github.com/Moljud-Open-Source/Chancela). On a computer, in your repository's folder, with everything committed:
 
 ```bash
-npm run update
+node sync/chancela.ts
 ```
 
-It downloads the newest Chancela, lists what will change, asks you to confirm, applies it and checks that the app still passes. Then commit and push; if you publish through Git, the push publishes the new version:
+It downloads the newest Chancela, lists every file that will change, asks you to confirm, applies it and checks that the app still passes. Then commit and push; if you publish through Git, the push publishes the new version. To have the update commit for you when the checks pass:
 
 ```bash
-git add -A && git commit -m "Update Chancela" && git push
+node sync/chancela.ts --commit
 ```
 
-What it keeps and what it replaces:
+`sync/chancela.ts` is a short file in your copy, and it is the complete list of what the update writes. Open it to see what an update touches, and edit it to change that:
 
-- **Kept:** your brand in `sandbox/public/label/` (when a new version adds a file there, it is only added if you do not have it), the project's name and settings in `package.json`, `wrangler.jsonc`, and your settings in Cloudflare.
-- **Replaced:** everything else that comes from Chancela: `sandbox/`, `deps/`, `redoma/` (the engine), `chancela/`, `docs/` and the root files such as this README. A change you made there is overwritten. To protect a file or folder anyway, list it in `package.json`: `"chancela": { "keep": ["README.md"] }`.
-- **Where from:** Chancela's main branch. To follow another repository, branch, tag or commit, set it in `package.json`: `"chancela": { "updateFrom": "https://github.com/Moljud-Open-Source/Chancela.git#COMMIT" }`.
-- **Undo, before committing:** `git checkout HEAD -- . && git clean -fdq -- sandbox deps redoma chancela docs && npm install`.
+- **Kept:** your brand in `sandbox/public/label/` (when a new version adds a file there, it is only added if you do not have it), everything in `sync/`, the project's name and settings in `package.json`, `wrangler.jsonc`, and your settings in Cloudflare.
+- **Replaced:** what the script lists under `replace`: the app, the engine (`redoma/`, `deps/`), the docs and the root files such as this README. A change you made there is overwritten. To protect a file or folder, add it to `never` in the script.
+- **Where from:** Chancela's main branch. To follow another repository, branch, tag or commit, edit the address in `sync/sources.ts`.
+- **Undo, before committing:** `git checkout HEAD -- . && git clean -fdq && npm install`.
 
-Each Chancela version brings the version of [Redoma](https://github.com/Moljud-Open-Source/Redoma), the engine Chancela runs on, that it was tested with. To move only the engine to the newest Redoma, without waiting for Chancela, there is a separate command; it is mainly for whoever maintains Chancela:
+Each Chancela version brings the version of [Redoma](https://github.com/Moljud-Open-Source/Redoma), the engine it runs on, that it was tested with. To move only the engine to the newest Redoma there is a separate script, `node sync/redoma.ts`; it is mainly for whoever maintains Chancela.
 
-```bash
-npm run update-redoma
-```
+**A copy that still has `npm run update`** runs it one last time. It brings this version, moves the copy to `sync/` and removes the old command. If you had `chancela.keep` in `package.json`, add those paths to `never` in `sync/chancela.ts`.
 
-**A copy made before this way of updating** (it has the folders `engine/` and `scripts/`) is moved once, by hand. With everything committed, in its folder:
+**A copy from before `redoma/`** (it has the folders `engine/` and `scripts/`) is moved once, by hand. With everything committed, in its folder:
 
 ```bash
 git clone --depth 1 https://github.com/Moljud-Open-Source/Chancela.git ../chancela-new
 ```
 
 ```bash
-node ../chancela-new/chancela/cli.js update && rm -rf ../chancela-new
+cp -r ../chancela-new/redoma ../chancela-new/deps ../chancela-new/sync . && rm -rf engine scripts ../chancela-new && git add -A && git commit -m "Move to sync/"
 ```
 
-From then on, `npm run update` is enough.
+```bash
+node sync/chancela.ts
+```
 
 ## Behind another domain
 

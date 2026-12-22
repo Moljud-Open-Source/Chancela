@@ -1,22 +1,34 @@
 #!/usr/bin/env node
-// Chancela's own commands, next to Redoma's:
-//   npm run update         → node chancela/cli.js update         (the newest Chancela)
-//   npm run update-redoma  → node chancela/cli.js update-redoma  (the newest Redoma engine)
-// Every other `npm run` command is Redoma's (node redoma/cli.js ...).
+// What is left of `npm run update`: updates are now the scripts in sync/
+// (node sync/chancela.ts for Chancela, node sync/redoma.ts for the engine).
 //
-// Plain JavaScript, like redoma/cli.js, so that an old Node gets a message instead of a crash.
-const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
-if (major < 22 || (major === 22 && minor < 18)) {
-  process.stderr.write(`\nThis project needs Node.js 22.18 or newer. You have ${process.version}.\nInstall the current LTS version from https://nodejs.org, then run this command again.\n\n`);
+// A copy that still has the old command runs it one last time. Its old code
+// copies the new version in and calls `update finish`, which lands here: the
+// settings the old command kept in package.json move to sync/, and Redoma
+// finishes the update. The next version of Chancela removes this folder.
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+
+if (process.argv[2] !== "update" || process.argv[3] !== "finish") {
+  process.stderr.write("✗ `npm run update` is now a script in sync/.\n→ Run `node sync/chancela.ts` to update Chancela, or `node sync/redoma.ts` to update only the engine.\n");
   process.exit(1);
 }
 
-const COMMANDS = { update: "update.ts", "update-redoma": "update-redoma.ts" };
-const name = process.argv[2] ?? "";
-process.argv.splice(2, 1);
-if (Object.hasOwn(COMMANDS, name)) {
-  await import(`./${COMMANDS[name]}`);
-} else {
-  process.stderr.write(`${name ? `✗ Unknown command "${name}".\n` : ""}Chancela's commands: ${Object.keys(COMMANDS).join(", ")}. Run them as \`npm run <command>\`.\n`);
-  process.exit(name ? 1 : 0);
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const old = pkg["chancela"] ?? {};
+if (typeof old.updateFrom === "string" && old.updateFrom.trim() && existsSync("sync/sources.ts")) {
+  const sources = readFileSync("sync/sources.ts", "utf8");
+  writeFileSync("sync/sources.ts", sources.replace(/(export const CHANCELA = )"[^"]*"/, `$1${JSON.stringify(old.updateFrom.trim())}`));
+  process.stdout.write(`Your update address (${old.updateFrom.trim()}) moved to sync/sources.ts.\n`);
 }
+if (Array.isArray(old.keep) && old.keep.length > 0) {
+  process.stdout.write(`! package.json → chancela.keep is no longer read. Add these paths to \`never\` in sync/chancela.ts: ${old.keep.join(", ")}\n`);
+}
+if ("chancela" in pkg) {
+  delete pkg["chancela"];
+  writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+}
+process.stdout.write("`npm run update` is gone: from now on, update with `node sync/chancela.ts`.\n");
+
+const job = { name: "Chancela", previous: process.argv[4] ?? "", version: "package.json", commit: process.argv[5] ?? "", after: [], commitWhenDone: false };
+process.exit(spawnSync(process.execPath, ["redoma/sync/finish.ts", JSON.stringify(job)], { stdio: "inherit" }).status ?? 1);
