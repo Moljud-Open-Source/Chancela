@@ -152,6 +152,7 @@ export function memoryDb(): Database {
   const db: Database = {
     query: async (sql: string, ...params: SqlParam[]) => run(sql, params) as never,
     batch: async (statements) => statements.map(([sql, ...params]) => run(sql, params)),
+    destroy: async () => {},
   };
   const databases: Databases = { open: (_id, migrations) => { for (const migration of migrations) sqlite.exec(migration); return db; } };
   return openDb(databases);
