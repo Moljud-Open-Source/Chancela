@@ -119,6 +119,20 @@ cp -r ../chancela-new/redoma ../chancela-new/deps ../chancela-new/sync . && rm -
 node sync/chancela.ts
 ```
 
+### Updating on GitHub, with a web request
+
+Your copy has a workflow, `.github/workflows/sync.yml`, that runs the same update on GitHub and commits it when the app passes, so no one has to be at a terminal. In a fork, open the **Actions** tab once and enable workflows. Then start it in **Actions** → **Sync** → **Run workflow**, or from anywhere with a request:
+
+```bash
+curl -X POST https://api.github.com/repos/OWNER/REPOSITORY/dispatches \
+  -H "Authorization: Bearer TOKEN" -H "Accept: application/vnd.github+json" \
+  -d '{"event_type":"sync"}'
+```
+
+`TOKEN` is a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with **Contents: Read and write** on your repository only. To get a pull request to review instead of a commit, send `{"event_type":"sync","client_payload":{"pull_request":true}}`. An update whose checks fail pushes nothing. The request runs `sync/chancela.ts`; `"script":"redoma"` in `client_payload` runs `sync/redoma.ts` instead. The options are in [redoma/README.md](redoma/README.md#updating-on-github).
+
+A copy made before this workflow gets it by running `node sync/chancela.ts` once on a computer, after adding `".github/workflows/sync.yml"` to `addOnly` in that script (the update shows you the line).
+
 ## Behind another domain
 
 Chancela tells Google, the panel and the apps its own address, and by default that is the address the server sees. When people reach the installation through a domain that only forwards to it (a proxy in front of the `workers.dev` address, or your own proxy on Linux), the two differ: Google shows the wrong address or refuses the redirect URI, and the panel refuses changes.
