@@ -73,6 +73,7 @@ export default function (tests: Tests) {
     const page = await app.fetch("/admin/", { headers: { Cookie: cookie! } });
     assert.equal(page.status, 200);
     assert((page.headers.get("Content-Security-Policy") ?? "").includes("script-src 'self'"), "pages carry the content security policy");
+    assert((page.headers.get("Content-Security-Policy") ?? "").includes("font-src 'self'"), "pages may load the label's own fonts");
 
     const sent = new URLSearchParams(await google.calls[0].text());
     assert.equal(sent.get("grant_type"), "authorization_code");
